@@ -102,6 +102,14 @@ export const vaultApi = {
       masterPassword,
     ) as Promise<ImportEntriesResult>;
   },
+  async importExternalEntries(masterPassword: string) {
+    const importExternalEntries = window.passworder?.importExternalEntries;
+    if (!importExternalEntries) {
+      throw new Error("errors.desktopRestartRequired");
+    }
+
+    return importExternalEntries(masterPassword) as Promise<ImportEntriesResult>;
+  },
   async reorderEntries(entryIds: string[]) {
     const api = getDesktopApi() as Partial<DesktopVaultApi>;
     if (typeof api.reorderEntries !== "function") {
@@ -121,6 +129,30 @@ export const vaultApi = {
   async deleteEntry(id: string) {
     return getDesktopApi().deleteEntry(id) as Promise<VaultPayload>;
   },
+  async restoreEntry(id: string) {
+    const restoreEntry = window.passworder?.restoreEntry;
+    if (!restoreEntry) {
+      throw new Error("errors.desktopRestartRequired");
+    }
+
+    return restoreEntry(id) as Promise<VaultPayload>;
+  },
+  async purgeTrashEntry(id: string) {
+    const purgeTrashEntry = window.passworder?.purgeTrashEntry;
+    if (!purgeTrashEntry) {
+      throw new Error("errors.desktopRestartRequired");
+    }
+
+    return purgeTrashEntry(id) as Promise<VaultPayload>;
+  },
+  async emptyTrash() {
+    const emptyTrash = window.passworder?.emptyTrash;
+    if (!emptyTrash) {
+      throw new Error("errors.desktopRestartRequired");
+    }
+
+    return emptyTrash() as Promise<VaultPayload>;
+  },
   async updateSettings(settings: VaultSettings) {
     return getDesktopApi().updateSettings(settings) as Promise<VaultPayload>;
   },
@@ -129,6 +161,52 @@ export const vaultApi = {
   },
   async copyToClipboard(value: string, clearAfterSeconds: number) {
     return getDesktopApi().copyToClipboard(value, clearAfterSeconds);
+  },
+  async runAutotype(entryId: string) {
+    const runAutotype = window.passworder?.runAutotype;
+    if (!runAutotype) {
+      throw new Error("errors.desktopRestartRequired");
+    }
+
+    await runAutotype(entryId);
+  },
+  async decodeTotpQrFromClipboard() {
+    const decodeTotpQrClipboard = window.passworder?.decodeTotpQrClipboard;
+    if (!decodeTotpQrClipboard) {
+      throw new Error("errors.desktopRestartRequired");
+    }
+
+    return decodeTotpQrClipboard();
+  },
+  async decodeTotpQrFromFile() {
+    const decodeTotpQrFile = window.passworder?.decodeTotpQrFile;
+    if (!decodeTotpQrFile) {
+      throw new Error("errors.desktopRestartRequired");
+    }
+
+    return decodeTotpQrFile();
+  },
+};
+
+export const sessionLockEvents = {
+  subscribe(callback: () => void) {
+    const subscriptionId = window.passworder?.onSessionLocked?.(callback) ?? null;
+    return () => {
+      if (subscriptionId !== null) {
+        window.passworder?.offSessionLocked?.(subscriptionId);
+      }
+    };
+  },
+};
+
+export const runtimeNotices = {
+  subscribe(callback: (event: { key: string; tone?: "notice" | "error" }) => void) {
+    const subscriptionId = window.passworder?.onRuntimeNotice?.(callback) ?? null;
+    return () => {
+      if (subscriptionId !== null) {
+        window.passworder?.offRuntimeNotice?.(subscriptionId);
+      }
+    };
   },
 };
 
@@ -279,7 +357,46 @@ export const appWindow = {
 
     return Boolean(await setDeveloperMode(enabled));
   },
+  supportsOpenAtLogin() {
+    return typeof window.passworder?.getOpenAtLogin === "function";
+  },
+  async getOpenAtLogin() {
+    const getOpenAtLogin = window.passworder?.getOpenAtLogin;
+    if (!getOpenAtLogin) {
+      return true;
+    }
+
+    return Boolean(await getOpenAtLogin());
+  },
+  async setOpenAtLogin(enabled: boolean) {
+    const setOpenAtLogin = window.passworder?.setOpenAtLogin;
+    if (!setOpenAtLogin) {
+      throw new Error("errors.desktopRestartRequired");
+    }
+
+    return Boolean(await setOpenAtLogin(enabled));
+  },
+  async setUiLanguage(language: "en" | "tr") {
+    const setUiLanguage = window.passworder?.setUiLanguage;
+    if (!setUiLanguage) {
+      return language;
+    }
+
+    const nextLanguage = await setUiLanguage(language);
+    return nextLanguage === "tr" ? "tr" : "en";
+  },
 };
+
+export function toUpdateErrorKey(error: unknown): string {
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : "";
+  const match = message.match(/errors\.[A-Za-z0-9]+/);
+  return match?.[0] ?? "errors.updateDownloadFailed";
+}
 
 export const appUpdates = {
   async getInfo() {

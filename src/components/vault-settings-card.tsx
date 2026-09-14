@@ -14,6 +14,7 @@ import {
   Pin,
   ShieldCheck,
   TimerReset,
+  Trash2,
   Upload,
 } from "lucide-react";
 
@@ -116,6 +117,7 @@ interface VaultSettingsCardProps {
     password: string | undefined,
     masterPassword: string,
   ) => void | Promise<unknown>;
+  onImportExternal?: (masterPassword: string) => void | Promise<unknown>;
   onChangeMasterPassword?: (
     currentPassword: string,
     nextPassword: string,
@@ -123,6 +125,8 @@ interface VaultSettingsCardProps {
   onChange: (settings: VaultSettings) => void;
   onShowShortcutChange?: (shortcut: string) => void;
   onShortcutSuspendChange?: (suspended: boolean) => void;
+  trashCount?: number;
+  onOpenTrash?: () => void;
 }
 
 export function VaultSettingsCard({
@@ -132,10 +136,13 @@ export function VaultSettingsCard({
   usedShortcuts = [],
   onExport,
   onImport,
+  onImportExternal,
   onChangeMasterPassword,
   onChange,
   onShowShortcutChange,
   onShortcutSuspendChange,
+  trashCount = 0,
+  onOpenTrash,
 }: VaultSettingsCardProps) {
   const { language, t } = useI18n();
   const compactTitle = language === "tr" ? "Ayarlar" : "Settings";
@@ -149,12 +156,18 @@ export function VaultSettingsCard({
   );
   const [developerMode, setDeveloperMode] = useState(false);
   const [developerModeAvailable, setDeveloperModeAvailable] = useState(false);
+  const [openAtLogin, setOpenAtLogin] = useState(true);
   const [currentPassword, setCurrentPassword] = useState("");
   const [nextPassword, setNextPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [passwordError, setPasswordError] = useState<TranslationKey | null>(null);
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [importDialogOpen, setImportDialogOpen] = useState(false);
+  const [externalImportDialogOpen, setExternalImportDialogOpen] = useState(false);
+  const [externalImportMasterPassword, setExternalImportMasterPassword] = useState("");
+  const [externalImportError, setExternalImportError] = useState<TranslationKey | null>(
+    null,
+  );
   const [exportPassword, setExportPassword] = useState("");
   const [exportPasswordConfirm, setExportPasswordConfirm] = useState("");
   const [exportMasterPassword, setExportMasterPassword] = useState("");
@@ -194,6 +207,7 @@ export function VaultSettingsCard({
   const canLockWindow = appWindow.supportsWindowLock();
   const canAssignShowShortcut = appWindow.supportsShowShortcut();
   const canToggleDeveloperMode = developerModeAvailable;
+  const canToggleOpenAtLogin = appWindow.supportsOpenAtLogin();
 
   useEffect(() => {
     if (!canPinWindow) {
@@ -276,6 +290,24 @@ export function VaultSettingsCard({
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (!canToggleOpenAtLogin) {
+      return;
+    }
+
+    let cancelled = false;
+
+    void appWindow.getOpenAtLogin().then((enabled) => {
+      if (!cancelled) {
+        setOpenAtLogin(enabled);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [canToggleOpenAtLogin]);
 
   useEffect(() => {
     if (!canToggleDeveloperMode) {
@@ -457,6 +489,29 @@ export function VaultSettingsCard({
     setImportDialogOpen(false);
   }
 
+  async function handleExternalImportSubmit() {
+    setExternalImportError(null);
+
+    if (!externalImportMasterPassword.trim()) {
+      setExternalImportError("errors.currentPasswordRequired");
+      return;
+    }
+
+    const result = await onImportExternal?.(externalImportMasterPassword);
+    if (result === false) {
+      return;
+    }
+
+    const failure = transferResultError(result);
+    if (failure) {
+      setExternalImportError(failure);
+      return;
+    }
+
+    setExternalImportMasterPassword("");
+    setExternalImportDialogOpen(false);
+  }
+
   return (
     <section className="flex h-full flex-col overflow-hidden">
       <div className="px-5 pt-4">
@@ -534,6 +589,57 @@ export function VaultSettingsCard({
             </SettingRow>
 
             <SettingRow
+              icon={<Keyboard className="h-4 w-4" />}
+              label={t("settings.autotypeDelayLabel")}
+            >
+              <SettingsSelect
+                value={settings.autotypeDelayMs}
+                options={[250, 500, 1000, 2000].map((value) => ({
+                  value,
+                  label: t("settings.autotypeDelayMs", { count: value }),
+                }))}
+                onChange={(value) =>
+                  onChange({
+                    ...settings,
+                    autotypeDelayMs: value,
+                  })
+                }
+              />
+            </SettingRow>
+
+            <SettingRow
+              icon={<Keyboard className="h-4 w-4" />}
+              label={t("settings.autotypeEnterLabel")}
+            >
+              <Switch
+                checked={settings.autotypePressEnter}
+                onCheckedChange={(checked) =>
+                  onChange({
+                    ...settings,
+                    autotypePressEnter: checked,
+                  })
+                }
+                className="border-white/10 bg-white/[0.1] data-[state=checked]:border-primary data-[state=checked]:bg-primary"
+              />
+            </SettingRow>
+
+            {canToggleOpenAtLogin ? (
+              <SettingRow
+                icon={<TimerReset className="h-4 w-4" />}
+                label={t("settings.openAtLoginLabel")}
+              >
+                <Switch
+                  checked={openAtLogin}
+                  onCheckedChange={(checked) => {
+                    setOpenAtLogin(checked);
+                    void appWindow.setOpenAtLogin(checked);
+                  }}
+                  className="border-white/10 bg-white/[0.1] data-[state=checked]:border-primary data-[state=checked]:bg-primary"
+                />
+              </SettingRow>
+            ) : null}
+
+            <SettingRow
               icon={<Globe className="h-4 w-4" />}
               label={t("settings.languageLabel")}
             >
@@ -548,6 +654,27 @@ export function VaultSettingsCard({
                 }
               />
             </SettingRow>
+
+            {onOpenTrash ? (
+              <SettingRow
+                icon={<Trash2 className="h-4 w-4" />}
+                label={t("settings.trashLabel")}
+                description={t("settings.trashDescription")}
+                trailing={
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={onOpenTrash}
+                  >
+                    {t("settings.openTrash")}
+                    {trashCount > 0 ? (
+                      <span className="ml-1 text-primary">{trashCount}</span>
+                    ) : null}
+                  </Button>
+                }
+              />
+            ) : null}
           </div>
         ) : null}
 
@@ -757,6 +884,17 @@ export function VaultSettingsCard({
                     setImportDialogOpen(true);
                   }}
                 />
+
+                <TransferActionCard
+                  icon={<Upload className="h-4 w-4" />}
+                  title={t("settings.importExternal")}
+                  disabled={busy}
+                  onClick={() => {
+                    setExternalImportMasterPassword("");
+                    setExternalImportError(null);
+                    setExternalImportDialogOpen(true);
+                  }}
+                />
               </div>
             </div>
 
@@ -934,6 +1072,61 @@ export function VaultSettingsCard({
             <DialogFooter>
               <Button type="submit" disabled={busy || !onImport} className="w-full">
                 {t("settings.importConfirm")}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={externalImportDialogOpen}
+        onOpenChange={(open) => {
+          setExternalImportDialogOpen(open);
+          if (!open) {
+            setExternalImportMasterPassword("");
+            setExternalImportError(null);
+          }
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t("settings.importExternalDialogTitle")}</DialogTitle>
+            <DialogDescription>
+              {t("settings.importExternalDialogDescription")}
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="space-y-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleExternalImportSubmit();
+            }}
+          >
+            <PasswordField
+              id="external-import-master-password"
+              label={t("settings.importMasterPasswordLabel")}
+              value={externalImportMasterPassword}
+              placeholder={t("settings.importMasterPasswordPlaceholder")}
+              disabled={busy}
+              onChange={(value) => {
+                setExternalImportMasterPassword(value);
+                if (externalImportError) {
+                  setExternalImportError(null);
+                }
+              }}
+            />
+            {externalImportError ? (
+              <p className="text-[12px] text-destructive" role="alert">
+                {t(externalImportError)}
+              </p>
+            ) : null}
+            <DialogFooter>
+              <Button
+                type="submit"
+                disabled={busy || !onImportExternal}
+                className="w-full"
+              >
+                {t("settings.importExternalConfirm")}
               </Button>
             </DialogFooter>
           </form>

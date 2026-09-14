@@ -1,6 +1,10 @@
 export type AppLanguage = "en" | "tr";
-export type CopyableEntryField = "username" | "password";
-export type ShortcutFormField = "usernameShortcut" | "passwordShortcut";
+export type CopyableEntryField = "username" | "password" | "totp";
+export type ShortcutFormField =
+  | "usernameShortcut"
+  | "passwordShortcut"
+  | "totpShortcut"
+  | "autotypeShortcut";
 
 export interface EntryCopyFeedback {
   entryId: string;
@@ -12,6 +16,8 @@ export interface VaultSettings {
   autoLockMinutes: number;
   clipboardClearSeconds: number;
   language: AppLanguage;
+  autotypeDelayMs: number;
+  autotypePressEnter: boolean;
 }
 
 export interface VaultEntry {
@@ -23,11 +29,28 @@ export interface VaultEntry {
   usernameShortcut: string;
   password: string;
   passwordShortcut: string;
+  totpSecret: string;
+  totpShortcut: string;
+  autotypeShortcut: string;
   url: string;
   notes: string;
   tags: string[];
+  customLogoDataUrl?: string;
+  favorite?: boolean;
+  passwordHistory?: PasswordHistoryItem[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PasswordHistoryItem {
+  password: string;
+  changedAt: string;
+}
+
+export interface TrashItem {
+  entry: VaultEntry;
+  deletedAt: string;
+  previousIndex: number;
 }
 
 export interface VaultFolder {
@@ -39,8 +62,10 @@ export interface VaultFolder {
 }
 
 export interface VaultPayload {
+  schemaVersion?: number;
   entries: VaultEntry[];
   folders: VaultFolder[];
+  trash?: TrashItem[];
   settings: VaultSettings;
   createdAt: string;
   updatedAt: string;
@@ -55,6 +80,7 @@ export interface ImportSummary {
   added: number;
   updated: number;
   foldersAdded: number;
+  skipped?: number;
 }
 
 export interface ImportEntriesResult {
@@ -81,9 +107,14 @@ export interface EntryFormValues {
   usernameShortcut: string;
   password: string;
   passwordShortcut: string;
+  totpSecret: string;
+  totpShortcut: string;
+  autotypeShortcut: string;
   url: string;
   notes: string;
   tags: string;
+  customLogoDataUrl: string;
+  favorite: boolean;
 }
 
 export interface EntryMutationInput {
@@ -95,9 +126,14 @@ export interface EntryMutationInput {
   usernameShortcut: string;
   password: string;
   passwordShortcut: string;
+  totpSecret: string;
+  totpShortcut: string;
+  autotypeShortcut: string;
   url: string;
   notes: string;
   tags: string[];
+  customLogoDataUrl?: string;
+  favorite?: boolean;
 }
 
 export interface FolderMutationInput {

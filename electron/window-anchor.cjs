@@ -164,6 +164,11 @@ function loadPreferences(userDataPath) {
       generatorOptions: parsed?.generatorOptions
         ? normalizeGeneratorOptions(parsed.generatorOptions)
         : null,
+      openAtLogin:
+        typeof parsed?.openAtLogin === "boolean" ? parsed.openAtLogin : true,
+      uiLanguage: parsed?.uiLanguage === "tr" || parsed?.uiLanguage === "en"
+        ? parsed.uiLanguage
+        : "en",
     };
   } catch {
     return {
@@ -174,6 +179,8 @@ function loadPreferences(userDataPath) {
       showShortcut: "",
       developerMode: null,
       generatorOptions: null,
+      openAtLogin: true,
+      uiLanguage: "en",
     };
   }
 }
@@ -186,6 +193,8 @@ function savePreferences(userDataPath, patch) {
     windowCustomY: current.windowCustomY,
     windowLocked: current.windowLocked,
     showShortcut: current.showShortcut,
+    openAtLogin: current.openAtLogin,
+    uiLanguage: current.uiLanguage,
     ...patch,
   };
 
@@ -208,6 +217,7 @@ function savePreferences(userDataPath, patch) {
   }
 
   nextPreferences.windowLocked = Boolean(nextPreferences.windowLocked);
+  nextPreferences.uiLanguage = nextPreferences.uiLanguage === "tr" ? "tr" : "en";
   delete nextPreferences.windowPlacement;
 
   if (typeof nextPreferences.developerMode !== "boolean") {
@@ -297,6 +307,24 @@ function loadDeveloperMode(userDataPath) {
 function saveDeveloperMode(userDataPath, enabled) {
   return savePreferences(userDataPath, { developerMode: Boolean(enabled) })
     .developerMode;
+}
+
+function loadOpenAtLogin(userDataPath) {
+  return loadPreferences(userDataPath).openAtLogin !== false;
+}
+
+function saveOpenAtLogin(userDataPath, enabled) {
+  return savePreferences(userDataPath, { openAtLogin: Boolean(enabled) }).openAtLogin;
+}
+
+function loadUiLanguage(userDataPath) {
+  const language = loadPreferences(userDataPath).uiLanguage;
+  return language === "tr" ? "tr" : "en";
+}
+
+function saveUiLanguage(userDataPath, language) {
+  const nextLanguage = language === "tr" ? "tr" : "en";
+  return savePreferences(userDataPath, { uiLanguage: nextLanguage }).uiLanguage;
 }
 
 function loadGeneratorOptions(userDataPath) {
@@ -422,6 +450,8 @@ module.exports = {
   isWindowAnchor,
   loadDeveloperMode,
   loadGeneratorOptions,
+  loadOpenAtLogin,
+  loadUiLanguage,
   loadShowShortcut,
   loadWindowAnchor,
   loadWindowLocked,
@@ -429,6 +459,8 @@ module.exports = {
   matchAnchorFromBounds,
   saveDeveloperMode,
   saveGeneratorOptions,
+  saveOpenAtLogin,
+  saveUiLanguage,
   saveShowShortcut,
   saveWindowAnchor,
   saveWindowLocked,

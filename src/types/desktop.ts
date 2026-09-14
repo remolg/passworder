@@ -68,17 +68,38 @@ export interface DesktopVaultApi {
     password: string | undefined,
     masterPassword: string,
   ) => Promise<ImportEntriesResult>;
+  importExternalEntries?: (masterPassword: string) => Promise<ImportEntriesResult>;
   revealStorage?: () => Promise<void>;
   reorderEntries: (entryIds: string[]) => Promise<VaultPayload>;
   reorderFolders: (folderIds: string[]) => Promise<VaultPayload>;
   deleteEntry: (id: string) => Promise<VaultPayload>;
+  restoreEntry?: (id: string) => Promise<VaultPayload>;
+  purgeTrashEntry?: (id: string) => Promise<VaultPayload>;
+  emptyTrash?: () => Promise<VaultPayload>;
   updateSettings: (settings: VaultSettings) => Promise<VaultPayload>;
   changeMasterPassword: (input: MasterPasswordChangeInput) => Promise<VaultPayload>;
   copyToClipboard: (value: string, clearAfterSeconds: number) => Promise<void>;
+  runAutotype?: (entryId: string) => Promise<void>;
+  decodeTotpQrClipboard?: () => Promise<{
+    secret?: string;
+    error?: string;
+    cancelled?: boolean;
+  }>;
+  decodeTotpQrFile?: () => Promise<{
+    secret?: string;
+    error?: string;
+    cancelled?: boolean;
+  }>;
   onEntrySecretCopied?: (
     callback: (event: EntrySecretCopiedEvent) => void,
   ) => number | null;
   offEntrySecretCopied?: (subscriptionId: number) => void;
+  onRuntimeNotice?: (
+    callback: (event: { key: string; tone?: "notice" | "error" }) => void,
+  ) => number | null;
+  offRuntimeNotice?: (subscriptionId: number) => void;
+  onSessionLocked?: (callback: () => void) => number | null;
+  offSessionLocked?: (subscriptionId: number) => void;
   setShortcutsSuspended?: (suspended: boolean) => Promise<void>;
   getUpdateInfo?: () => Promise<AppUpdateInfo>;
   getUpdateDownloadState?: () => Promise<UpdateDownloadState>;
@@ -106,6 +127,9 @@ export interface DesktopVaultApi {
   getDeveloperMode?: () => Promise<boolean>;
   setDeveloperMode?: (enabled: boolean) => Promise<boolean>;
   isDeveloperModeAvailable?: () => Promise<boolean>;
+  getOpenAtLogin?: () => Promise<boolean>;
+  setOpenAtLogin?: (enabled: boolean) => Promise<boolean>;
+  setUiLanguage?: (language: "en" | "tr") => Promise<"en" | "tr">;
   getGeneratorOptions?: () => PasswordGeneratorOptions | null;
   setGeneratorOptions?: (options: PasswordGeneratorOptions) => PasswordGeneratorOptions;
 }

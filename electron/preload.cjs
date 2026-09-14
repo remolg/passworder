@@ -2,6 +2,10 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 let entrySecretCopiedSubscriptionId = 0;
 const entrySecretCopiedSubscriptions = new Map();
+let runtimeNoticeSubscriptionId = 0;
+const runtimeNoticeSubscriptions = new Map();
+let sessionLockedSubscriptionId = 0;
+const sessionLockedSubscriptions = new Map();
 let updateDownloadSubscriptionId = 0;
 const updateDownloadSubscriptions = new Map();
 let windowLockSubscriptionId = 0;
@@ -23,14 +27,22 @@ contextBridge.exposeInMainWorld("passworder", {
     ipcRenderer.invoke("vault:export-entries", password, masterPassword),
   importEntries: (password, masterPassword) =>
     ipcRenderer.invoke("vault:import-entries", password, masterPassword),
+  importExternalEntries: (masterPassword) =>
+    ipcRenderer.invoke("vault:import-external", masterPassword),
   revealStorage: () => ipcRenderer.invoke("vault:reveal-storage"),
   reorderEntries: (entryIds) => ipcRenderer.invoke("vault:reorder-entries", entryIds),
   reorderFolders: (folderIds) => ipcRenderer.invoke("vault:reorder-folders", folderIds),
   deleteEntry: (id) => ipcRenderer.invoke("vault:delete-entry", id),
+  restoreEntry: (id) => ipcRenderer.invoke("vault:restore-entry", id),
+  purgeTrashEntry: (id) => ipcRenderer.invoke("vault:purge-trash-entry", id),
+  emptyTrash: () => ipcRenderer.invoke("vault:empty-trash"),
   updateSettings: (settings) => ipcRenderer.invoke("vault:update-settings", settings),
   changeMasterPassword: (input) => ipcRenderer.invoke("vault:change-master-password", input),
   copyToClipboard: (value, clearAfterSeconds) =>
     ipcRenderer.invoke("vault:copy-to-clipboard", value, clearAfterSeconds),
+  runAutotype: (entryId) => ipcRenderer.invoke("vault:run-autotype", entryId),
+  decodeTotpQrClipboard: () => ipcRenderer.invoke("vault:decode-totp-qr-clipboard"),
+  decodeTotpQrFile: () => ipcRenderer.invoke("vault:decode-totp-qr-file"),
   onEntrySecretCopied: (callback) => {
     if (typeof callback !== "function") {
       return null;
@@ -53,6 +65,52 @@ contextBridge.exposeInMainWorld("passworder", {
 
     ipcRenderer.removeListener("vault:entry-secret-copied", listener);
     entrySecretCopiedSubscriptions.delete(subscriptionId);
+  },
+  onRuntimeNotice: (callback) => {
+    if (typeof callback !== "function") {
+      return null;
+    }
+
+    const subscriptionId = ++runtimeNoticeSubscriptionId;
+    const listener = (_event, payload) => {
+      callback(payload);
+    };
+
+    runtimeNoticeSubscriptions.set(subscriptionId, listener);
+    ipcRenderer.on("vault:runtime-notice", listener);
+    return subscriptionId;
+  },
+  offRuntimeNotice: (subscriptionId) => {
+    const listener = runtimeNoticeSubscriptions.get(subscriptionId);
+    if (!listener) {
+      return;
+    }
+
+    ipcRenderer.removeListener("vault:runtime-notice", listener);
+    runtimeNoticeSubscriptions.delete(subscriptionId);
+  },
+  onSessionLocked: (callback) => {
+    if (typeof callback !== "function") {
+      return null;
+    }
+
+    const subscriptionId = ++sessionLockedSubscriptionId;
+    const listener = () => {
+      callback();
+    };
+
+    sessionLockedSubscriptions.set(subscriptionId, listener);
+    ipcRenderer.on("vault:session-locked", listener);
+    return subscriptionId;
+  },
+  offSessionLocked: (subscriptionId) => {
+    const listener = sessionLockedSubscriptions.get(subscriptionId);
+    if (!listener) {
+      return;
+    }
+
+    ipcRenderer.removeListener("vault:session-locked", listener);
+    sessionLockedSubscriptions.delete(subscriptionId);
   },
   setShortcutsSuspended: (suspended) => {
     ipcRenderer.sendSync("shortcuts:set-suspended-sync", Boolean(suspended));
@@ -145,6 +203,9 @@ contextBridge.exposeInMainWorld("passworder", {
   setDeveloperMode: (enabled) => ipcRenderer.invoke("window:set-developer-mode", enabled),
   isDeveloperModeAvailable: () =>
     ipcRenderer.invoke("window:developer-mode-available"),
+  getOpenAtLogin: () => ipcRenderer.invoke("window:get-open-at-login"),
+  setOpenAtLogin: (enabled) => ipcRenderer.invoke("window:set-open-at-login", enabled),
+  setUiLanguage: (language) => ipcRenderer.invoke("window:set-ui-language", language),
   getGeneratorOptions: () => ipcRenderer.sendSync("app:get-generator-options-sync"),
   setGeneratorOptions: (options) =>
     ipcRenderer.sendSync("app:set-generator-options-sync", options),

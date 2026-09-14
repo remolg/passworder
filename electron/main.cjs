@@ -7,18 +7,25 @@ const crypto = require("node:crypto");
 const {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   globalShortcut,
   ipcMain,
   Menu,
   nativeImage,
+  net,
+  powerMonitor,
   screen,
   shell,
+  session,
   Tray,
 } = require("electron");
 
 const vaultService = require("./vault-service.cjs");
 const windowAnchor = require("./window-anchor.cjs");
+const autotype = require("./autotype.cjs");
+const totpQr = require("./totp-qr.cjs");
+const { isSafeExternalUrl } = require("./safe-url.cjs");
 
 let mainWindow = null;
 let tray = null;
@@ -92,6 +99,14 @@ function toTransferErrorKey(error) {
   }
 
   return "errors.unexpected";
+}
+
+function toUpdateErrorKey(error, fallback = "errors.updateDownloadFailed") {
+  if (error instanceof Error && error.message.startsWith("errors.")) {
+    return error.message;
+  }
+
+  return fallback;
 }
 
 function getUpdateDownloadDirectory() {
@@ -359,30 +374,261 @@ function sanitizeDownloadName(name) {
   return safeName || "Passworder-Update.zip";
 }
 
+const UPDATE_DOWNLOAD_HOSTS = new Set([
+  "github.com",
+  "www.github.com",
+  "objects.githubusercontent.com",
+  "github-releases.githubusercontent.com",
+  "release-assets.githubusercontent.com",
+]);
+
 function validateUpdateDownloadUrl(downloadUrl) {
   try {
     const parsedUrl = new URL(downloadUrl);
-    return parsedUrl.protocol === "https:";
+    return (
+      parsedUrl.protocol === "https:" &&
+      !parsedUrl.username &&
+      !parsedUrl.password &&
+      UPDATE_DOWNLOAD_HOSTS.has(parsedUrl.hostname)
+    );
   } catch {
     return false;
   }
 }
 
-function writeChunk(fileStream, chunk) {
-  return new Promise((resolve) => {
-    if (fileStream.write(Buffer.from(chunk))) {
-      resolve();
-      return;
-    }
+async function openSafeExternalUrl(url) {
+  if (!isSafeExternalUrl(url)) {
+    return false;
+  }
 
-    fileStream.once("drain", resolve);
+  await shell.openExternal(url.trim());
+  return true;
+}
+
+function getHeaderValue(headers, name) {
+  if (!headers) {
+    return undefined;
+  }
+
+  const direct = headers[name];
+  if (Array.isArray(direct)) {
+    return direct[0];
+  }
+  if (typeof direct === "string") {
+    return direct;
+  }
+
+  const lowerName = name.toLocaleLowerCase("en-US");
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLocaleLowerCase("en-US") === lowerName) {
+      return Array.isArray(value) ? value[0] : value;
+    }
+  }
+
+  return undefined;
+}
+
+function openUpdateFallback(updateInfo) {
+  const downloadUrl =
+    typeof updateInfo?.downloadUrl === "string" &&
+    validateUpdateDownloadUrl(updateInfo.downloadUrl)
+      ? updateInfo.downloadUrl
+      : null;
+  const releaseUrl =
+    typeof updateInfo?.releaseUrl === "string" &&
+    validateUpdateDownloadUrl(updateInfo.releaseUrl)
+      ? updateInfo.releaseUrl
+      : null;
+
+  void shell.openExternal(downloadUrl ?? releaseUrl ?? UPDATE_RELEASE_URL).catch(() => {});
+}
+
+function failUpdateDownload(error, updateInfo) {
+  const state = setUpdateDownloadState({
+    status: "error",
+    progress: 0,
+    error: toUpdateErrorKey(error),
+  });
+  openUpdateFallback(updateInfo);
+  return state;
+}
+
+function downloadHttpsFile(fileUrl, destinationPath, onProgress) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let fileStream = null;
+    let receivedBytes = 0;
+    let redirectCount = 0;
+
+    const finish = (error) => {
+      if (settled) {
+        return;
+      }
+
+      settled = true;
+      if (fileStream) {
+        fileStream.destroy();
+        fileStream = null;
+      }
+
+      if (error) {
+        reject(error instanceof Error ? error : new Error("errors.updateDownloadFailed"));
+        return;
+      }
+
+      resolve(receivedBytes);
+    };
+
+    const request = net.request({
+      method: "GET",
+      url: fileUrl,
+      redirect: "manual",
+    });
+    request.setHeader("User-Agent", "Passworder Update Download");
+    request.setHeader("Accept", "application/octet-stream");
+
+    request.on("redirect", (_statusCode, _method, redirectUrl) => {
+      redirectCount += 1;
+      if (redirectCount > 8 || !validateUpdateDownloadUrl(redirectUrl)) {
+        request.abort();
+        finish(new Error("errors.updateDownloadUnavailable"));
+        return;
+      }
+
+      request.followRedirect();
+    });
+
+    request.on("response", (response) => {
+      const statusCode = Number(response.statusCode) || 0;
+      if (statusCode < 200 || statusCode >= 300) {
+        request.abort();
+        finish(new Error("errors.updateDownloadFailed"));
+        return;
+      }
+
+      const totalBytes = Number(getHeaderValue(response.headers, "content-length")) || 0;
+      fileStream = fs.createWriteStream(destinationPath);
+
+      fileStream.on("error", (error) => {
+        request.abort();
+        finish(error);
+      });
+
+      response.on("data", (chunk) => {
+        receivedBytes += chunk.length;
+        if (fileStream && !fileStream.write(chunk)) {
+          response.pause();
+          fileStream.once("drain", () => {
+            response.resume();
+          });
+        }
+
+        if (typeof onProgress === "function") {
+          onProgress(receivedBytes, totalBytes);
+        }
+      });
+
+      response.on("end", () => {
+        const stream = fileStream;
+        fileStream = null;
+        if (!stream) {
+          finish(new Error("errors.updateDownloadFailed"));
+          return;
+        }
+
+        stream.end(() => {
+          finish();
+        });
+      });
+
+      response.on("error", (error) => {
+        finish(error);
+      });
+      response.on("aborted", () => {
+        finish(new Error("errors.updateDownloadFailed"));
+      });
+    });
+
+    request.on("error", (error) => {
+      finish(error);
+    });
+    request.on("abort", () => {
+      finish(new Error("errors.updateDownloadFailed"));
+    });
+
+    request.end();
   });
 }
 
-function closeFileStream(fileStream) {
+function fetchHttpsText(fileUrl, userAgent) {
   return new Promise((resolve, reject) => {
-    fileStream.once("error", reject);
-    fileStream.end(resolve);
+    let settled = false;
+    let redirectCount = 0;
+    const chunks = [];
+
+    const finish = (error, text) => {
+      if (settled) {
+        return;
+      }
+
+      settled = true;
+      if (error) {
+        reject(error instanceof Error ? error : new Error("errors.updateVerificationFailed"));
+        return;
+      }
+
+      resolve(text);
+    };
+
+    const request = net.request({
+      method: "GET",
+      url: fileUrl,
+      redirect: "manual",
+    });
+    request.setHeader("User-Agent", userAgent);
+    request.setHeader("Accept", "text/plain, application/octet-stream");
+
+    request.on("redirect", (_statusCode, _method, redirectUrl) => {
+      redirectCount += 1;
+      if (redirectCount > 8 || !validateUpdateDownloadUrl(redirectUrl)) {
+        request.abort();
+        finish(new Error("errors.updateVerificationFailed"));
+        return;
+      }
+
+      request.followRedirect();
+    });
+
+    request.on("response", (response) => {
+      const statusCode = Number(response.statusCode) || 0;
+      if (statusCode < 200 || statusCode >= 300) {
+        request.abort();
+        finish(new Error("errors.updateVerificationFailed"));
+        return;
+      }
+
+      response.on("data", (chunk) => {
+        chunks.push(Buffer.from(chunk));
+      });
+      response.on("end", () => {
+        finish(undefined, Buffer.concat(chunks).toString("utf8"));
+      });
+      response.on("error", (error) => {
+        finish(error);
+      });
+      response.on("aborted", () => {
+        finish(new Error("errors.updateVerificationFailed"));
+      });
+    });
+
+    request.on("error", (error) => {
+      finish(error);
+    });
+    request.on("abort", () => {
+      finish(new Error("errors.updateVerificationFailed"));
+    });
+
+    request.end();
   });
 }
 
@@ -457,17 +703,10 @@ async function resolveExpectedChecksum(updateInfo) {
     return null;
   }
 
-  const response = await fetch(updateInfo.checksumUrl, {
-    headers: {
-      "User-Agent": "Passworder Update Checksum",
-    },
-  });
-
-  if (!response.ok) {
-    throw new Error("errors.updateVerificationFailed");
-  }
-
-  const checksumText = await response.text();
+  const checksumText = await fetchHttpsText(
+    updateInfo.checksumUrl,
+    "Passworder Update Checksum",
+  );
   return parseChecksumText(
     checksumText,
     updateInfo.downloadName,
@@ -822,98 +1061,56 @@ async function downloadUpdateInstaller() {
 
 async function doDownloadUpdateInstaller() {
   const updateInfo = await getUpdateInfo();
-
-  if (!updateInfo.updateAvailable || !updateInfo.downloadUrl) {
-    setUpdateDownloadState({
-      status: "error",
-      progress: 0,
-      error: "errors.updateDownloadUnavailable",
-    });
-    throw new Error("errors.updateDownloadUnavailable");
-  }
-
-  if (!validateUpdateDownloadUrl(updateInfo.downloadUrl)) {
-    setUpdateDownloadState({
-      status: "error",
-      progress: 0,
-      error: "errors.updateDownloadUnavailable",
-    });
-    throw new Error("errors.updateDownloadUnavailable");
-  }
-
   const downloadDirectory = getUpdateDownloadDirectory();
   const downloadName = sanitizeDownloadName(updateInfo.downloadName);
-
-  if (!downloadName.toLocaleLowerCase("en-US").endsWith(".zip")) {
-    setUpdateDownloadState({
-      status: "error",
-      progress: 0,
-      error: "errors.updateDownloadUnavailable",
-    });
-    throw new Error("errors.updateDownloadUnavailable");
-  }
-
   const downloadPath = path.join(downloadDirectory, downloadName);
   const temporaryPath = `${downloadPath}.download`;
 
-  await fsPromises.mkdir(downloadDirectory, { recursive: true });
-  await fsPromises.rm(temporaryPath, { force: true });
-
-  setUpdateDownloadState({
-    status: "downloading",
-    progress: 0,
-    downloadName,
-    latestVersion: updateInfo.latestVersion,
-    error: undefined,
-    filePath: undefined,
-  });
-
-  const response = await fetch(updateInfo.downloadUrl, {
-    headers: {
-      "User-Agent": "Passworder Update Download",
-    },
-  });
-
-  if (!response.ok || !response.body) {
-    setUpdateDownloadState({
-      status: "error",
-      progress: 0,
-      error: "errors.updateDownloadFailed",
-    });
-    throw new Error("errors.updateDownloadFailed");
-  }
-
-  const totalBytes = Number(response.headers.get("content-length")) || 0;
-  let receivedBytes = 0;
-  let lastBroadcastAt = 0;
-  const reader = response.body.getReader();
-  const fileStream = fs.createWriteStream(temporaryPath);
-
   try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-
-      receivedBytes += value.byteLength;
-      await writeChunk(fileStream, value);
-
-      const progress = totalBytes
-        ? Math.max(1, Math.min(99, Math.round((receivedBytes / totalBytes) * 100)))
-        : 0;
-      const now = Date.now();
-
-      if (now - lastBroadcastAt > 250) {
-        lastBroadcastAt = now;
-        setUpdateDownloadState({
-          status: "downloading",
-          progress,
-        });
-      }
+    if (!updateInfo.updateAvailable || !updateInfo.downloadUrl) {
+      throw new Error("errors.updateDownloadUnavailable");
     }
 
-    await closeFileStream(fileStream);
+    if (!validateUpdateDownloadUrl(updateInfo.downloadUrl)) {
+      throw new Error("errors.updateDownloadUnavailable");
+    }
+
+    if (!downloadName.toLocaleLowerCase("en-US").endsWith(".zip")) {
+      throw new Error("errors.updateDownloadUnavailable");
+    }
+
+    await fsPromises.mkdir(downloadDirectory, { recursive: true });
+    await fsPromises.rm(temporaryPath, { force: true });
+
+    setUpdateDownloadState({
+      status: "downloading",
+      progress: 0,
+      downloadName,
+      latestVersion: updateInfo.latestVersion,
+      error: undefined,
+      filePath: undefined,
+    });
+
+    let lastBroadcastAt = 0;
+    await downloadHttpsFile(
+      updateInfo.downloadUrl,
+      temporaryPath,
+      (receivedBytes, totalBytes) => {
+        const progress = totalBytes
+          ? Math.max(1, Math.min(99, Math.round((receivedBytes / totalBytes) * 100)))
+          : 0;
+        const now = Date.now();
+
+        if (now - lastBroadcastAt > 250) {
+          lastBroadcastAt = now;
+          setUpdateDownloadState({
+            status: "downloading",
+            progress,
+          });
+        }
+      },
+    );
+
     await fsPromises.rm(downloadPath, { force: true });
     await fsPromises.rename(temporaryPath, downloadPath);
     await verifyDownloadedUpdatePackage(downloadPath, updateInfo);
@@ -927,39 +1124,28 @@ async function doDownloadUpdateInstaller() {
       error: undefined,
     });
   } catch (error) {
-    fileStream.destroy();
     await fsPromises.rm(temporaryPath, { force: true }).catch(() => {});
     await fsPromises.rm(downloadPath, { force: true }).catch(() => {});
-    const errorKey =
-      error instanceof Error && error.message === "errors.updateVerificationFailed"
-        ? "errors.updateVerificationFailed"
-        : "errors.updateDownloadFailed";
-
-    setUpdateDownloadState({
-      status: "error",
-      progress: 0,
-      error: errorKey,
-    });
-    throw error;
+    return failUpdateDownload(error, updateInfo);
   }
 }
 
 async function installDownloadedUpdate() {
-  if (updateDownloadState.status !== "ready" || !updateDownloadState.filePath) {
-    throw new Error("errors.updateInstallerMissing");
-  }
-
-  if (!app.isPackaged || (process.platform !== "win32" && process.platform !== "darwin")) {
-    throw new Error("errors.updateInstallUnavailable");
-  }
-
-  setUpdateDownloadState({
-    status: "installing",
-    progress: 100,
-    error: undefined,
-  });
-
   try {
+    if (updateDownloadState.status !== "ready" || !updateDownloadState.filePath) {
+      throw new Error("errors.updateInstallerMissing");
+    }
+
+    if (!app.isPackaged || (process.platform !== "win32" && process.platform !== "darwin")) {
+      throw new Error("errors.updateInstallUnavailable");
+    }
+
+    setUpdateDownloadState({
+      status: "installing",
+      progress: 100,
+      error: undefined,
+    });
+
     await fsPromises.access(updateDownloadState.filePath);
     const sourceDirectory = await prepareDownloadedUpdatePackage(
       updateDownloadState.filePath,
@@ -977,16 +1163,11 @@ async function installDownloadedUpdate() {
       await launchDetachedUpdateScript(scriptPath, sourceDirectory);
     }
   } catch (error) {
-    setUpdateDownloadState({
+    return setUpdateDownloadState({
       status: "error",
       progress: 0,
-      error:
-        error instanceof Error &&
-        error.message.startsWith("errors.update")
-          ? error.message
-          : "errors.updateInstallerLaunchFailed",
+      error: toUpdateErrorKey(error, "errors.updateInstallerLaunchFailed"),
     });
-    throw error;
   }
 
   setTimeout(() => {
@@ -1019,8 +1200,9 @@ function createMainWindow() {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       spellcheck: false,
+      webSecurity: true,
     },
   });
 
@@ -1029,7 +1211,7 @@ function createMainWindow() {
   applyContentProtection();
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url);
+    void openSafeExternalUrl(url);
     return { action: "deny" };
   });
 
@@ -1259,21 +1441,57 @@ function applyContentProtection() {
   mainWindow.setContentProtection(!getSavedDeveloperMode());
 }
 
-function createTray() {
-  if (tray) {
+const TRAY_LABELS = {
+  en: {
+    open: "Open Passworder",
+    hide: "Hide",
+    quit: "Quit completely",
+  },
+  tr: {
+    open: "Passworder'ı aç",
+    hide: "Gizle",
+    quit: "Tamamen kapat",
+  },
+};
+
+function getSavedUiLanguage() {
+  return windowAnchor.loadUiLanguage(getWindowPreferencesPath());
+}
+
+function setSavedUiLanguage(language) {
+  const nextLanguage = windowAnchor.saveUiLanguage(
+    getWindowPreferencesPath(),
+    language,
+  );
+  rebuildTrayMenu();
+  return nextLanguage;
+}
+
+function applyPayloadLanguage(payload) {
+  const language = payload?.settings?.language;
+  if (language === "en" || language === "tr") {
+    setSavedUiLanguage(language);
+  }
+}
+
+function getTrayLabels() {
+  const language = getSavedUiLanguage();
+  return TRAY_LABELS[language] ?? TRAY_LABELS.en;
+}
+
+function rebuildTrayMenu() {
+  if (!tray) {
     return;
   }
 
-  const trayIconSize = process.platform === "darwin" ? 18 : 16;
-  tray = new Tray(getAppIcon().resize({ width: trayIconSize, height: trayIconSize }));
-  tray.setToolTip("Passworder");
+  const labels = getTrayLabels();
   tray.setContextMenu(
     Menu.buildFromTemplate([
-      { label: "Passworder'ı aç", click: showMainWindow },
-      { label: "Gizle", click: hideMainWindow },
+      { label: labels.open, click: showMainWindow },
+      { label: labels.hide, click: hideMainWindow },
       { type: "separator" },
       {
-        label: "Tamamen kapat",
+        label: labels.quit,
         click: () => {
           isQuitting = true;
           app.quit();
@@ -1281,23 +1499,42 @@ function createTray() {
       },
     ]),
   );
-  tray.on("click", showMainWindow);
+}
+
+function createTray() {
+  if (!tray) {
+    const trayIconSize = process.platform === "darwin" ? 18 : 16;
+    tray = new Tray(getAppIcon().resize({ width: trayIconSize, height: trayIconSize }));
+    tray.setToolTip("Passworder");
+    tray.on("click", showMainWindow);
+  }
+
+  rebuildTrayMenu();
 }
 
 function enableAutoLaunch() {
+  applyOpenAtLogin(windowAnchor.loadOpenAtLogin(getWindowPreferencesPath()));
+}
+
+function applyOpenAtLogin(enabled) {
   if (process.defaultApp) {
-    return;
+    return Boolean(enabled);
   }
 
   app.setLoginItemSettings({
-    openAtLogin: true,
-    args: ["--hidden"],
+    openAtLogin: Boolean(enabled),
+    args: Boolean(enabled) ? ["--hidden"] : [],
   });
+  return Boolean(enabled);
 }
 
 const registeredEntryShortcuts = new Set();
 let entryShortcutsSuspended = false;
 let registeredShowShortcut = "";
+let autotypeInFlight = false;
+let autotypeCancelRequested = false;
+let failedUnlockCount = 0;
+let unlockDelayPromise = null;
 
 function unregisterEntryShortcuts() {
   for (const accelerator of registeredEntryShortcuts) {
@@ -1305,6 +1542,133 @@ function unregisterEntryShortcuts() {
   }
 
   registeredEntryShortcuts.clear();
+}
+
+function sendRuntimeNotice(key, tone = "error") {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return;
+  }
+
+  mainWindow.webContents.send("vault:runtime-notice", { key, tone });
+}
+
+function waitForAutotypeDelay(delayMs) {
+  autotypeCancelRequested = false;
+
+  return new Promise((resolve) => {
+    const escapeRegistered = globalShortcut.register("Escape", () => {
+      autotypeCancelRequested = true;
+    });
+
+    setTimeout(() => {
+      if (escapeRegistered) {
+        globalShortcut.unregister("Escape");
+      }
+
+      resolve(!autotypeCancelRequested);
+    }, delayMs);
+  });
+}
+
+async function spawnWindowsAutotype(steps) {
+  const scriptPath = path.join(__dirname, "autotype-win.ps1");
+  const tempPath = path.join(
+    app.getPath("temp"),
+    `passworder-at-${crypto.randomUUID()}.json`,
+  );
+
+  await fsPromises.writeFile(tempPath, JSON.stringify({ steps }), "utf8");
+
+  try {
+    await new Promise((resolve, reject) => {
+      const child = spawn(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-STA",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          scriptPath,
+          "-PayloadPath",
+          tempPath,
+        ],
+        {
+          windowsHide: true,
+          stdio: ["ignore", "ignore", "pipe"],
+        },
+      );
+
+      let stderr = "";
+      child.stderr.on("data", (chunk) => {
+        stderr += String(chunk);
+      });
+      child.on("error", reject);
+      child.on("close", (code) => {
+        if (code === 0) {
+          resolve();
+          return;
+        }
+
+        reject(new Error("errors.autotypeBlocked"));
+      });
+    });
+  } finally {
+    try {
+      const size = (await fsPromises.stat(tempPath)).size;
+      await fsPromises.writeFile(tempPath, Buffer.alloc(size));
+      await fsPromises.unlink(tempPath);
+    } catch {
+      try {
+        await fsPromises.unlink(tempPath);
+      } catch {
+        // Payload file is removed by the helper when autotype starts.
+      }
+    }
+  }
+}
+
+async function runAutotype(entryId) {
+  if (autotypeInFlight) {
+    return;
+  }
+
+  if (!autotype.isAutotypeSupported()) {
+    sendRuntimeNotice("errors.autotypeUnavailable");
+    return;
+  }
+
+  let job;
+  try {
+    job = vaultService.getAutotypeJob(entryId);
+  } catch {
+    return;
+  }
+
+  if (!job.steps.length) {
+    return;
+  }
+
+  autotypeInFlight = true;
+  hideMainWindow();
+
+  try {
+    const shouldContinue = await waitForAutotypeDelay(job.delayMs);
+    if (!shouldContinue) {
+      sendRuntimeNotice("errors.autotypeCancelled", "notice");
+      return;
+    }
+
+    await spawnWindowsAutotype(job.steps);
+  } catch (error) {
+    sendRuntimeNotice(
+      error instanceof Error && error.message.startsWith("errors.")
+        ? error.message
+        : "errors.autotypeBlocked",
+    );
+  } finally {
+    autotypeInFlight = false;
+  }
 }
 
 function refreshEntryShortcuts() {
@@ -1326,6 +1690,11 @@ function refreshEntryShortcuts() {
         return;
       }
 
+      if (assignment.field === "autotype") {
+        void runAutotype(assignment.entryId);
+        return;
+      }
+
       void vaultService
         .copyEntrySecret(assignment.entryId, assignment.field)
         .then((copyEvent) => {
@@ -1338,6 +1707,8 @@ function refreshEntryShortcuts() {
 
     if (registered) {
       registeredEntryShortcuts.add(assignment.accelerator);
+    } else if (assignment.field === "autotype") {
+      sendRuntimeNotice("errors.autotypeShortcutUnavailable");
     }
   }
 }
@@ -1410,7 +1781,14 @@ function usesShowShortcut(input) {
 
   const usernameShortcut = vaultService.normalizeShortcutInput(input?.usernameShortcut);
   const passwordShortcut = vaultService.normalizeShortcutInput(input?.passwordShortcut);
-  return usernameShortcut === showShortcut || passwordShortcut === showShortcut;
+  const totpShortcut = vaultService.normalizeShortcutInput(input?.totpShortcut);
+  const autotypeShortcut = vaultService.normalizeShortcutInput(input?.autotypeShortcut);
+  return (
+    usernameShortcut === showShortcut ||
+    passwordShortcut === showShortcut ||
+    totpShortcut === showShortcut ||
+    autotypeShortcut === showShortcut
+  );
 }
 
 function handleShowShortcut() {
@@ -1490,6 +1868,51 @@ function setSavedShowShortcut(shortcut) {
   return normalized;
 }
 
+function getFailedUnlockDelayMs(count) {
+  if (count < 2) {
+    return 0;
+  }
+
+  if (count < 4) {
+    return 2000;
+  }
+
+  if (count < 7) {
+    return 5000;
+  }
+
+  if (count < 9) {
+    return 15000;
+  }
+
+  return 30000;
+}
+
+async function waitForFailedUnlockDelay() {
+  const delayMs = getFailedUnlockDelayMs(failedUnlockCount);
+  if (delayMs <= 0) {
+    return;
+  }
+
+  if (!unlockDelayPromise) {
+    unlockDelayPromise = new Promise((resolve) => {
+      setTimeout(resolve, delayMs);
+    }).finally(() => {
+      unlockDelayPromise = null;
+    });
+  }
+
+  await unlockDelayPromise;
+}
+
+function lockVaultFromSystem() {
+  void vaultService.lockVault();
+  unregisterEntryShortcuts();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("vault:session-locked");
+  }
+}
+
 function registerIpcHandlers() {
   ipcMain.handle("vault:get-status", async () =>
     vaultService.getStatus(getVaultStoragePath()),
@@ -1500,12 +1923,25 @@ function registerIpcHandlers() {
       masterPassword,
     );
     refreshEntryShortcuts();
+    applyPayloadLanguage(payload);
     return payload;
   });
   ipcMain.handle("vault:unlock", async (_event, masterPassword) => {
-    const payload = await vaultService.unlockVault(getVaultStoragePath(), masterPassword);
-    refreshEntryShortcuts();
-    return payload;
+    await waitForFailedUnlockDelay();
+
+    try {
+      const payload = await vaultService.unlockVault(
+        getVaultStoragePath(),
+        masterPassword,
+      );
+      failedUnlockCount = 0;
+      refreshEntryShortcuts();
+      applyPayloadLanguage(payload);
+      return payload;
+    } catch (error) {
+      failedUnlockCount += 1;
+      throw error;
+    }
   });
   ipcMain.handle("vault:lock", async () => {
     await vaultService.lockVault();
@@ -1586,7 +2022,40 @@ function registerIpcHandlers() {
       return { completed: false, error: toTransferErrorKey(error) };
     }
   });
+  ipcMain.handle("vault:import-external", async (_event, masterPassword) => {
+    try {
+      const result = await dialog.showOpenDialog(mainWindow ?? undefined, {
+        filters: [
+          { name: "CSV / JSON", extensions: ["csv", "json"] },
+          { name: "CSV", extensions: ["csv"] },
+          { name: "JSON", extensions: ["json"] },
+        ],
+        properties: ["openFile"],
+      });
+
+      if (result.canceled || result.filePaths.length === 0) {
+        return { completed: false };
+      }
+
+      const imported = await vaultService.importExternalEntries(
+        getVaultStoragePath(),
+        result.filePaths[0],
+        masterPassword,
+      );
+
+      refreshEntryShortcuts();
+
+      return {
+        completed: true,
+        payload: imported.payload,
+        summary: imported.summary,
+      };
+    } catch (error) {
+      return { completed: false, error: toTransferErrorKey(error) };
+    }
+  });
   ipcMain.handle("vault:reveal-storage", async () => {
+    vaultService.assertUnlocked();
     const storagePath = getVaultStoragePath();
     shell.showItemInFolder(storagePath);
   });
@@ -1601,9 +2070,25 @@ function registerIpcHandlers() {
     refreshEntryShortcuts();
     return payload;
   });
-  ipcMain.handle("vault:update-settings", async (_event, settings) =>
-    vaultService.updateSettings(getVaultStoragePath(), settings),
+  ipcMain.handle("vault:restore-entry", async (_event, id) => {
+    const payload = await vaultService.restoreEntry(getVaultStoragePath(), id);
+    refreshEntryShortcuts();
+    return payload;
+  });
+  ipcMain.handle("vault:purge-trash-entry", async (_event, id) => {
+    return vaultService.purgeTrashEntry(getVaultStoragePath(), id);
+  });
+  ipcMain.handle("vault:empty-trash", async () =>
+    vaultService.emptyTrash(getVaultStoragePath()),
   );
+  ipcMain.handle("vault:update-settings", async (_event, settings) => {
+    const payload = await vaultService.updateSettings(
+      getVaultStoragePath(),
+      settings,
+    );
+    applyPayloadLanguage(payload);
+    return payload;
+  });
   ipcMain.handle("vault:change-master-password", async (_event, input) => {
     const payload = await vaultService.changeMasterPassword(
       getVaultStoragePath(),
@@ -1612,9 +2097,50 @@ function registerIpcHandlers() {
     refreshEntryShortcuts();
     return payload;
   });
-  ipcMain.handle("vault:copy-to-clipboard", async (_event, value, clearAfterSeconds) =>
-    vaultService.copyToClipboard(value, clearAfterSeconds),
-  );
+  ipcMain.handle("vault:copy-to-clipboard", async (_event, value, clearAfterSeconds) => {
+    vaultService.assertUnlocked();
+    return vaultService.copyToClipboard(value, clearAfterSeconds);
+  });
+  ipcMain.handle("vault:run-autotype", async (_event, entryId) => {
+    await runAutotype(entryId);
+  });
+  ipcMain.handle("vault:decode-totp-qr-clipboard", async () => {
+    try {
+      vaultService.assertUnlocked();
+      const secret = totpQr.decodeNativeImage(clipboard.readImage());
+      return { secret };
+    } catch (error) {
+      return {
+        error:
+          error instanceof Error && error.message.startsWith("errors.")
+            ? error.message
+            : "errors.totpQrNotFound",
+      };
+    }
+  });
+  ipcMain.handle("vault:decode-totp-qr-file", async () => {
+    try {
+      vaultService.assertUnlocked();
+      const result = await dialog.showOpenDialog(mainWindow ?? undefined, {
+        filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp"] }],
+        properties: ["openFile"],
+      });
+      if (result.canceled || result.filePaths.length === 0) {
+        return { cancelled: true };
+      }
+
+      const image = nativeImage.createFromPath(result.filePaths[0]);
+      const secret = totpQr.decodeNativeImage(image);
+      return { secret };
+    } catch (error) {
+      return {
+        error:
+          error instanceof Error && error.message.startsWith("errors.")
+            ? error.message
+            : "errors.totpQrNotFound",
+      };
+    }
+  });
   ipcMain.handle("shortcuts:set-suspended", async (_event, suspended) => {
     setEntryShortcutsSuspended(suspended);
   });
@@ -1635,7 +2161,7 @@ function registerIpcHandlers() {
     mainWindow?.close();
   });
   ipcMain.handle("window:open-external", async (_event, url) => {
-    await shell.openExternal(url);
+    await openSafeExternalUrl(url);
   });
   ipcMain.handle("window:get-anchor", async () => getDisplayedWindowAnchor());
   ipcMain.handle("window:set-anchor", async (_event, anchor) =>
@@ -1656,6 +2182,19 @@ function registerIpcHandlers() {
   ipcMain.handle("window:developer-mode-available", async () =>
     isDeveloperModeAvailable(),
   );
+  ipcMain.handle("window:get-open-at-login", async () =>
+    windowAnchor.loadOpenAtLogin(getWindowPreferencesPath()),
+  );
+  ipcMain.handle("window:set-open-at-login", async (_event, enabled) => {
+    const next = windowAnchor.saveOpenAtLogin(
+      getWindowPreferencesPath(),
+      Boolean(enabled),
+    );
+    return applyOpenAtLogin(next);
+  });
+  ipcMain.handle("window:set-ui-language", async (_event, language) =>
+    setSavedUiLanguage(language),
+  );
   ipcMain.on("app:get-generator-options-sync", (event) => {
     event.returnValue = getSavedGeneratorOptions();
   });
@@ -1664,13 +2203,33 @@ function registerIpcHandlers() {
   });
 }
 
+function applyContentSecurityPolicy() {
+  if (!app.isPackaged) {
+    return;
+  }
+
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    callback({
+      responseHeaders: {
+        ...details.responseHeaders,
+        "Content-Security-Policy": [
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'",
+        ],
+      },
+    });
+  });
+}
+
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
+  applyContentSecurityPolicy();
   enableAutoLaunch();
   registerIpcHandlers();
   createMainWindow();
   createTray();
   refreshShowShortcut();
+  powerMonitor.on("lock-screen", lockVaultFromSystem);
+  powerMonitor.on("suspend", lockVaultFromSystem);
   screen.on("display-metrics-changed", applySavedWindowAnchor);
   screen.on("display-added", applySavedWindowAnchor);
   screen.on("display-removed", applySavedWindowAnchor);

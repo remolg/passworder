@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 interface ServiceLogoBadgeProps {
   service: string;
   logoId?: string | null;
+  customLogoDataUrl?: string | null;
   className?: string;
   imageClassName?: string;
   fallbackClassName?: string;
@@ -12,11 +13,14 @@ interface ServiceLogoBadgeProps {
 export function ServiceLogoBadge({
   service,
   logoId,
+  customLogoDataUrl,
   className,
   imageClassName,
   fallbackClassName,
 }: ServiceLogoBadgeProps) {
   const logo = getLogoOption(logoId);
+  const imageSrc = customLogoDataUrl || logo?.src;
+  const imageAlt = logo?.label ?? service;
 
   return (
     <div
@@ -25,10 +29,10 @@ export function ServiceLogoBadge({
         className,
       )}
     >
-      {logo ? (
+      {imageSrc ? (
         <img
-          src={logo.src}
-          alt={logo.label}
+          src={imageSrc}
+          alt={imageAlt}
           className={cn("h-8 w-8 object-contain", imageClassName)}
           draggable={false}
         />

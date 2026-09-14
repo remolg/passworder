@@ -3,12 +3,26 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 
 const { clipboard } = require("electron");
+const totp = require("./totp.cjs");
+const autotype = require("./autotype.cjs");
+const importAdapters = require("./import-adapters.cjs");
 
 const DEFAULT_SETTINGS = {
   autoLockMinutes: 5,
   clipboardClearSeconds: 30,
   language: "en",
+  autotypeDelayMs: 500,
+  autotypePressEnter: false,
 };
+const PAYLOAD_SCHEMA_VERSION = 2;
+const AUTOTYPE_DELAYS = new Set([250, 500, 1000, 2000]);
+const CUSTOM_LOGO_MAX_CHARS = 90_000;
+const MAX_VAULT_IMPORT_BYTES = 10 * 1024 * 1024;
+const CLIPBOARD_MAX_CHARS = 100_000;
+const SAFE_KDF_COSTS = new Set([16_384, 32_768, 65_536]);
+const PASSWORD_HISTORY_MAX = 20;
+const TRASH_MAX_ITEMS = 100;
+const TRASH_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
 const VERIFY_TOKEN = Buffer.from("passworder:master-key-check:v1", "utf8");
 const KEY_LENGTH = 32;
@@ -109,12 +123,14 @@ const RESERVED_SHORTCUT_KEYS = new Set([
 ]);
 
 let session = null;
+let clipboardClearToken = 0;
 
 function isoNow() {
   return new Date().toISOString();
 }
 
 function normalizeSettings(settings = {}) {
+  const autotypeDelayMs = Number(settings.autotypeDelayMs);
   return {
     autoLockMinutes: Math.min(120, Math.max(1, Number(settings.autoLockMinutes) || 5)),
     clipboardClearSeconds: Math.min(
@@ -122,28 +138,40 @@ function normalizeSettings(settings = {}) {
       Math.max(5, Number(settings.clipboardClearSeconds) || 30),
     ),
     language: settings.language === "tr" ? "tr" : "en",
+    autotypeDelayMs: AUTOTYPE_DELAYS.has(autotypeDelayMs) ? autotypeDelayMs : 500,
+    autotypePressEnter: Boolean(settings.autotypePressEnter),
   };
 }
 
 function normalizePayload(payload) {
   const folders = normalizeFolders(payload?.folders);
   const folderIds = new Set(folders.map((folder) => folder.id));
+  const entries = Array.isArray(payload?.entries)
+    ? payload.entries.map((entry) => normalizeStoredEntry(entry, folderIds))
+    : [];
+  const activeIds = new Set(entries.map((entry) => entry.id));
+  const trash = normalizeTrash(payload?.trash, folderIds).filter(
+    (item) => !activeIds.has(item.entry.id),
+  );
 
   return {
-    ...payload,
-    entries: Array.isArray(payload?.entries)
-      ? payload.entries.map((entry) => normalizeStoredEntry(entry, folderIds))
-      : [],
+    schemaVersion: PAYLOAD_SCHEMA_VERSION,
+    entries,
     folders,
+    trash,
     settings: normalizeSettings(payload?.settings),
+    createdAt: typeof payload?.createdAt === "string" ? payload.createdAt : isoNow(),
+    updatedAt: typeof payload?.updatedAt === "string" ? payload.updatedAt : isoNow(),
   };
 }
 
 function createEmptyPayload() {
   const now = isoNow();
   return {
+    schemaVersion: PAYLOAD_SCHEMA_VERSION,
     entries: [],
     folders: [],
+    trash: [],
     settings: normalizeSettings(DEFAULT_SETTINGS),
     createdAt: now,
     updatedAt: now,
@@ -154,7 +182,39 @@ function randomBase64(size) {
   return crypto.randomBytes(size).toString("base64");
 }
 
+function isSafeKdfConfig(value) {
+  if (!value || typeof value !== "object" || value.algorithm !== "scrypt") {
+    return false;
+  }
+
+  if (typeof value.saltB64 !== "string") {
+    return false;
+  }
+
+  let salt;
+  try {
+    salt = Buffer.from(value.saltB64, "base64");
+  } catch {
+    return false;
+  }
+
+  if (salt.length < 16 || salt.length > 64) {
+    return false;
+  }
+
+  return (
+    SAFE_KDF_COSTS.has(value.cost) &&
+    value.blockSize === 8 &&
+    value.parallelization === 1 &&
+    value.keyLength === KEY_LENGTH
+  );
+}
+
 function deriveKey(masterPassword, kdf) {
+  if (!isSafeKdfConfig(kdf)) {
+    throw new Error("errors.masterPasswordInvalid");
+  }
+
   return crypto.scryptSync(masterPassword, Buffer.from(kdf.saltB64, "base64"), kdf.keyLength, {
     N: kdf.cost,
     r: kdf.blockSize,
@@ -267,6 +327,150 @@ function normalizeLogoId(logoId) {
 
   const trimmedLogoId = logoId.trim();
   return trimmedLogoId || undefined;
+}
+
+function normalizeStoredTotpSecret(value) {
+  try {
+    return totp.parseTotpInput(value).secret;
+  } catch {
+    return "";
+  }
+}
+
+function parseTotpSecretInput(value) {
+  try {
+    return totp.parseTotpInput(value).secret;
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("errors.")) {
+      throw error;
+    }
+
+    throw new Error("errors.totpSecretInvalid");
+  }
+}
+
+function normalizePasswordHistory(value) {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  const history = [];
+  for (const item of value) {
+    if (typeof item?.password !== "string" || !item.password) {
+      continue;
+    }
+
+    history.push({
+      password: item.password,
+      changedAt: typeof item.changedAt === "string" ? item.changedAt : isoNow(),
+    });
+
+    if (history.length >= PASSWORD_HISTORY_MAX) {
+      break;
+    }
+  }
+
+  return history;
+}
+
+function pushPasswordHistory(existingHistory, previousPassword, changedAt, nextPassword) {
+  if (!previousPassword) {
+    return normalizePasswordHistory(existingHistory);
+  }
+
+  const history = normalizePasswordHistory(existingHistory).filter(
+    (item) => item.password !== previousPassword && item.password !== nextPassword,
+  );
+  history.unshift({
+    password: previousPassword,
+    changedAt,
+  });
+  return history.slice(0, PASSWORD_HISTORY_MAX);
+}
+
+function prunePayloadTrash(payload) {
+  const folders = Array.isArray(payload?.folders) ? payload.folders : [];
+  const entries = Array.isArray(payload?.entries) ? payload.entries : [];
+  const folderIds = new Set(folders.map((folder) => folder.id));
+  const activeIds = new Set(entries.map((entry) => entry.id));
+  payload.trash = normalizeTrash(payload?.trash, folderIds).filter(
+    (item) => !activeIds.has(item.entry.id),
+  );
+}
+
+function normalizeTrash(items, folderIds) {
+  if (!Array.isArray(items)) {
+    return [];
+  }
+
+  const now = Date.now();
+  const seen = new Set();
+  const trash = [];
+
+  for (const item of items) {
+    const entry = item?.entry;
+    if (!entry || typeof entry.id !== "string" || !entry.id || seen.has(entry.id)) {
+      continue;
+    }
+
+    const deletedAtMs = Date.parse(item.deletedAt);
+    if (!Number.isFinite(deletedAtMs) || now - deletedAtMs > TRASH_MAX_AGE_MS) {
+      continue;
+    }
+
+    seen.add(entry.id);
+    trash.push({
+      entry: normalizeStoredEntry(entry, folderIds),
+      deletedAt: new Date(deletedAtMs).toISOString(),
+      previousIndex: Number.isInteger(item.previousIndex) ? Math.max(0, item.previousIndex) : 0,
+    });
+
+    if (trash.length >= TRASH_MAX_ITEMS) {
+      break;
+    }
+  }
+
+  return trash;
+}
+
+function shortcutsConflict(entry, entries) {
+  const used = new Set();
+  for (const candidate of entries) {
+    for (const shortcut of collectEntryShortcuts(candidate)) {
+      if (shortcut) {
+        used.add(shortcut);
+      }
+    }
+  }
+
+  const next = { ...entry };
+  for (const field of ["usernameShortcut", "passwordShortcut", "totpShortcut", "autotypeShortcut"]) {
+    if (next[field] && used.has(next[field])) {
+      next[field] = "";
+    }
+  }
+  return next;
+}
+
+function normalizeCustomLogoDataUrl(value) {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+
+  if (trimmed.length > CUSTOM_LOGO_MAX_CHARS) {
+    return undefined;
+  }
+
+  if (!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(trimmed)) {
+    return undefined;
+  }
+
+  return trimmed;
 }
 
 function normalizeFolderName(name) {
@@ -383,11 +587,20 @@ function readEntryShortcut(entry, field) {
   return normalizeShortcutInput(directValue ?? legacyValue);
 }
 
+function collectEntryShortcuts(entry) {
+  return [
+    entry.usernameShortcut,
+    entry.passwordShortcut,
+    entry.totpShortcut,
+    entry.autotypeShortcut,
+  ];
+}
+
 function validateShortcutAssignments(entries) {
   const shortcuts = new Set();
 
   for (const entry of entries) {
-    for (const shortcut of [entry.usernameShortcut, entry.passwordShortcut]) {
+    for (const shortcut of collectEntryShortcuts(entry)) {
       if (!shortcut) {
         continue;
       }
@@ -454,9 +667,15 @@ function normalizeStoredEntry(entry, folderIds) {
     usernameShortcut: readEntryShortcut(entry, "username"),
     password: typeof entry?.password === "string" ? entry.password : "",
     passwordShortcut: readEntryShortcut(entry, "password"),
+    totpSecret: normalizeStoredTotpSecret(entry?.totpSecret),
+    totpShortcut: normalizeShortcutInput(entry?.totpShortcut),
+    autotypeShortcut: normalizeShortcutInput(entry?.autotypeShortcut),
     url: typeof entry?.url === "string" ? entry.url : "",
     notes: typeof entry?.notes === "string" ? entry.notes : "",
     tags: Array.isArray(entry?.tags) ? normalizeTags(entry.tags) : [],
+    customLogoDataUrl: normalizeCustomLogoDataUrl(entry?.customLogoDataUrl),
+    favorite: Boolean(entry?.favorite),
+    passwordHistory: normalizePasswordHistory(entry?.passwordHistory),
     createdAt: typeof entry?.createdAt === "string" ? entry.createdAt : now,
     updatedAt: typeof entry?.updatedAt === "string" ? entry.updatedAt : now,
   };
@@ -472,9 +691,15 @@ function cloneEntry(entry) {
     usernameShortcut: entry.usernameShortcut,
     password: entry.password,
     passwordShortcut: entry.passwordShortcut,
+    totpSecret: entry.totpSecret,
+    totpShortcut: entry.totpShortcut,
+    autotypeShortcut: entry.autotypeShortcut,
     url: entry.url,
     notes: entry.notes,
     tags: [...entry.tags],
+    customLogoDataUrl: normalizeCustomLogoDataUrl(entry.customLogoDataUrl),
+    favorite: Boolean(entry.favorite),
+    passwordHistory: normalizePasswordHistory(entry.passwordHistory),
     createdAt: entry.createdAt,
     updatedAt: entry.updatedAt,
   };
@@ -630,9 +855,15 @@ function normalizeImportedEntry(entry, folderIds) {
     usernameShortcut: readEntryShortcut(entry, "username"),
     password,
     passwordShortcut: readEntryShortcut(entry, "password"),
+    totpSecret: normalizeStoredTotpSecret(entry.totpSecret),
+    totpShortcut: normalizeShortcutInput(entry.totpShortcut),
+    autotypeShortcut: normalizeShortcutInput(entry.autotypeShortcut),
     url: typeof entry.url === "string" ? entry.url.trim() : "",
     notes: typeof entry.notes === "string" ? entry.notes.trim() : "",
     tags: Array.isArray(entry.tags) ? normalizeTags(entry.tags) : [],
+    customLogoDataUrl: normalizeCustomLogoDataUrl(entry.customLogoDataUrl),
+    favorite: Boolean(entry.favorite),
+    passwordHistory: normalizePasswordHistory(entry.passwordHistory),
     createdAt: typeof entry.createdAt === "string" ? entry.createdAt : now,
     updatedAt: typeof entry.updatedAt === "string" ? entry.updatedAt : now,
   };
@@ -649,16 +880,7 @@ function isEncryptedExportBlob(value) {
 }
 
 function isExportKdfConfig(value) {
-  return (
-    value &&
-    typeof value === "object" &&
-    value.algorithm === "scrypt" &&
-    typeof value.saltB64 === "string" &&
-    Number.isFinite(value.cost) &&
-    Number.isFinite(value.blockSize) &&
-    Number.isFinite(value.parallelization) &&
-    Number.isFinite(value.keyLength)
-  );
+  return isSafeKdfConfig(value);
 }
 
 function normalizeImportPayload(rawPayload) {
@@ -674,6 +896,7 @@ function normalizeImportPayload(rawPayload) {
   return {
     entries: rawPayload.entries.map((entry) => normalizeImportedEntry(entry, folderIds)),
     folders,
+    trash: normalizeTrash(rawPayload.trash, folderIds),
   };
 }
 
@@ -781,9 +1004,34 @@ function buildEntry(input, existingEntry, folderIds) {
       input.passwordShortcut ?? existingEntry?.passwordShortcut ?? "",
       { strict: true },
     ),
+    totpSecret: parseTotpSecretInput(input.totpSecret ?? existingEntry?.totpSecret ?? ""),
+    totpShortcut: normalizeShortcutInput(
+      input.totpShortcut ?? existingEntry?.totpShortcut ?? "",
+      { strict: true },
+    ),
+    autotypeShortcut: normalizeShortcutInput(
+      input.autotypeShortcut ?? existingEntry?.autotypeShortcut ?? "",
+      { strict: true },
+    ),
     url: input.url.trim(),
     notes: input.notes.trim(),
     tags: normalizeTags(input.tags),
+    customLogoDataUrl: normalizeCustomLogoDataUrl(
+      input.customLogoDataUrl ?? existingEntry?.customLogoDataUrl,
+    ),
+    favorite:
+      typeof input.favorite === "boolean"
+        ? input.favorite
+        : Boolean(existingEntry?.favorite),
+    passwordHistory:
+      existingEntry && input.password !== existingEntry.password
+        ? pushPasswordHistory(
+            existingEntry.passwordHistory,
+            existingEntry.password,
+            now,
+            input.password,
+          )
+        : normalizePasswordHistory(existingEntry?.passwordHistory),
     createdAt: existingEntry?.createdAt ?? now,
     updatedAt: now,
   };
@@ -793,6 +1041,7 @@ async function persistSession(storagePath) {
   const currentSession = ensureUnlockedSession();
   const vaultFile = await readVaultFile(storagePath);
 
+  prunePayloadTrash(currentSession.payload);
   currentSession.payload.updatedAt = isoNow();
   currentSession.payload.settings = normalizeSettings(currentSession.payload.settings);
   vaultFile.vault = encryptJson(currentSession.key, currentSession.payload);
@@ -857,6 +1106,10 @@ async function initializeVault(storagePath, masterPassword) {
 
 async function unlockVault(storagePath, masterPassword) {
   const vaultFile = await readVaultFile(storagePath);
+  if (!isSafeKdfConfig(vaultFile.kdf) || vaultFile.cipher !== "aes-256-gcm") {
+    throw new Error("errors.masterPasswordInvalid");
+  }
+
   const key = deriveKey(masterPassword, vaultFile.kdf);
 
   if (!verifyMasterPassword(key, vaultFile.verification)) {
@@ -996,6 +1249,11 @@ async function exportEntries(storagePath, exportPath, password, masterPassword) 
   const plainPayload = {
     folders: currentSession.payload.folders.map((folder) => cloneFolder(folder)),
     entries: currentSession.payload.entries.map((entry) => cloneEntry(entry)),
+    trash: (currentSession.payload.trash ?? []).map((item) => ({
+      entry: cloneEntry(item.entry),
+      deletedAt: item.deletedAt,
+      previousIndex: item.previousIndex,
+    })),
   };
 
   const kdf = createKdfConfig();
@@ -1022,7 +1280,16 @@ async function exportEntries(storagePath, exportPath, password, masterPassword) 
 async function importEntries(storagePath, importPath, password, masterPassword) {
   await verifyCurrentMasterPassword(storagePath, masterPassword);
   const currentSession = ensureUnlockedSession();
+  const importStat = await fs.stat(importPath);
+  if (importStat.size > MAX_VAULT_IMPORT_BYTES) {
+    throw new Error("errors.importTooLarge");
+  }
+
   const fileContent = await fs.readFile(importPath, "utf8");
+  if (Buffer.byteLength(fileContent, "utf8") > MAX_VAULT_IMPORT_BYTES) {
+    throw new Error("errors.importTooLarge");
+  }
+
   const importedPayload = parseImportFile(fileContent, password);
   const unencrypted = Boolean(importedPayload.unencrypted);
   let foldersAdded = 0;
@@ -1086,6 +1353,20 @@ async function importEntries(storagePath, importPath, password, masterPassword) 
   validateShortcutAssignments(currentEntries);
   currentSession.payload.folders = currentFolders;
   currentSession.payload.entries = currentEntries;
+  const liveIds = new Set(currentEntries.map((entry) => entry.id));
+  const currentTrash = Array.isArray(currentSession.payload.trash)
+    ? currentSession.payload.trash.slice()
+    : [];
+  for (const item of importedPayload.trash ?? []) {
+    if (liveIds.has(item.entry.id)) {
+      continue;
+    }
+    if (currentTrash.some((existing) => existing.entry.id === item.entry.id)) {
+      continue;
+    }
+    currentTrash.push(item);
+  }
+  currentSession.payload.trash = currentTrash.slice(0, TRASH_MAX_ITEMS);
 
   await persistSession(storagePath);
   return {
@@ -1096,6 +1377,108 @@ async function importEntries(storagePath, importPath, password, masterPassword) 
       foldersAdded,
     },
     unencrypted,
+  };
+}
+
+function entryDuplicateKey(entry) {
+  return [entry.service, entry.username, entry.url, entry.password].join("\u0000");
+}
+
+async function importExternalEntries(storagePath, importPath, masterPassword) {
+  await verifyCurrentMasterPassword(storagePath, masterPassword);
+  const currentSession = ensureUnlockedSession();
+  const importStat = await fs.stat(importPath);
+  if (importStat.size > MAX_VAULT_IMPORT_BYTES) {
+    throw new Error("errors.importTooLarge");
+  }
+
+  const fileContent = await fs.readFile(importPath, "utf8");
+  const parsed = importAdapters.detectAndParseExternalImport(
+    fileContent,
+    path.basename(importPath),
+  );
+
+  const now = isoNow();
+  const currentFolders = currentSession.payload.folders.slice();
+  const folderIdByName = new Map(
+    currentFolders.map((folder) => [normalizeFolderNameKey(folder.name), folder.id]),
+  );
+  const importedFolderIdMap = new Map();
+  let foldersAdded = 0;
+
+  for (const importedFolder of parsed.folders ?? []) {
+    const name = normalizeFolderName(importedFolder.name);
+    if (!name) {
+      continue;
+    }
+
+    const nameKey = normalizeFolderNameKey(name);
+    const existingId = folderIdByName.get(nameKey);
+    if (existingId) {
+      importedFolderIdMap.set(importedFolder.id, existingId);
+      continue;
+    }
+
+    const id = crypto.randomUUID();
+    currentFolders.push({
+      id,
+      name,
+      createdAt: now,
+      updatedAt: now,
+    });
+    folderIdByName.set(nameKey, id);
+    importedFolderIdMap.set(importedFolder.id, id);
+    foldersAdded += 1;
+  }
+
+  const folderIds = new Set(currentFolders.map((folder) => folder.id));
+  const existingKeys = new Set(
+    currentSession.payload.entries.map((entry) => entryDuplicateKey(entry)),
+  );
+  const currentEntries = currentSession.payload.entries.slice();
+  let added = 0;
+  let skipped = 0;
+
+  for (const importedEntry of parsed.entries ?? []) {
+    const nextEntry = normalizeImportedEntry(
+      {
+        ...importedEntry,
+        id: crypto.randomUUID(),
+        usernameShortcut: "",
+        passwordShortcut: "",
+        totpShortcut: "",
+        autotypeShortcut: "",
+        folderId: importedEntry.folderId
+          ? importedFolderIdMap.get(importedEntry.folderId)
+          : undefined,
+      },
+      folderIds,
+    );
+
+    const key = entryDuplicateKey(nextEntry);
+    if (existingKeys.has(key)) {
+      skipped += 1;
+      continue;
+    }
+
+    existingKeys.add(key);
+    currentEntries.push(nextEntry);
+    added += 1;
+  }
+
+  validateShortcutAssignments(currentEntries);
+  currentSession.payload.folders = currentFolders;
+  currentSession.payload.entries = currentEntries;
+  await persistSession(storagePath);
+
+  return {
+    payload: currentSession.payload,
+    summary: {
+      added,
+      updated: 0,
+      foldersAdded,
+      skipped,
+    },
   };
 }
 
@@ -1129,13 +1512,75 @@ async function reorderFolders(storagePath, folderIds) {
 
 async function deleteEntry(storagePath, id) {
   const currentSession = ensureUnlockedSession();
-  const originalLength = currentSession.payload.entries.length;
-  currentSession.payload.entries = currentSession.payload.entries.filter((entry) => entry.id !== id);
-
-  if (currentSession.payload.entries.length === originalLength) {
+  const index = currentSession.payload.entries.findIndex((entry) => entry.id === id);
+  if (index === -1) {
     throw new Error("errors.entryNotFoundDelete");
   }
 
+  const [removed] = currentSession.payload.entries.splice(index, 1);
+  const trash = Array.isArray(currentSession.payload.trash)
+    ? currentSession.payload.trash.filter((item) => item.entry.id !== id)
+    : [];
+  trash.unshift({
+    entry: cloneEntry(removed),
+    deletedAt: isoNow(),
+    previousIndex: index,
+  });
+  currentSession.payload.trash = trash.slice(0, TRASH_MAX_ITEMS);
+
+  await persistSession(storagePath);
+  return currentSession.payload;
+}
+
+async function restoreEntry(storagePath, id) {
+  const currentSession = ensureUnlockedSession();
+  const trash = Array.isArray(currentSession.payload.trash)
+    ? currentSession.payload.trash.slice()
+    : [];
+  const trashIndex = trash.findIndex((item) => item.entry.id === id);
+  if (trashIndex === -1) {
+    throw new Error("errors.entryNotFoundDelete");
+  }
+
+  if (currentSession.payload.entries.some((entry) => entry.id === id)) {
+    throw new Error("errors.entryNotFoundDelete");
+  }
+
+  const [item] = trash.splice(trashIndex, 1);
+  const folderIds = new Set(currentSession.payload.folders.map((folder) => folder.id));
+  let restored = normalizeStoredEntry(item.entry, folderIds);
+  restored = shortcutsConflict(restored, currentSession.payload.entries);
+
+  const insertAt = Math.min(
+    Math.max(0, item.previousIndex ?? 0),
+    currentSession.payload.entries.length,
+  );
+  currentSession.payload.entries.splice(insertAt, 0, restored);
+  validateShortcutAssignments(currentSession.payload.entries);
+  currentSession.payload.trash = trash;
+
+  await persistSession(storagePath);
+  return currentSession.payload;
+}
+
+async function purgeTrashEntry(storagePath, id) {
+  const currentSession = ensureUnlockedSession();
+  const trash = Array.isArray(currentSession.payload.trash)
+    ? currentSession.payload.trash
+    : [];
+  const nextTrash = trash.filter((item) => item.entry.id !== id);
+  if (nextTrash.length === trash.length) {
+    throw new Error("errors.entryNotFoundDelete");
+  }
+
+  currentSession.payload.trash = nextTrash;
+  await persistSession(storagePath);
+  return currentSession.payload;
+}
+
+async function emptyTrash(storagePath) {
+  const currentSession = ensureUnlockedSession();
+  currentSession.payload.trash = [];
   await persistSession(storagePath);
   return currentSession.payload;
 }
@@ -1197,13 +1642,31 @@ async function changeMasterPassword(storagePath, input) {
 }
 
 async function copyToClipboard(value, clearAfterSeconds) {
+  if (typeof value !== "string" || !value || value.length > CLIPBOARD_MAX_CHARS) {
+    throw new Error("errors.unexpected");
+  }
+
+  const token = ++clipboardClearToken;
   clipboard.writeText(value);
 
+  let delaySeconds = Number(clearAfterSeconds);
+  if (session) {
+    delaySeconds = session.payload.settings.clipboardClearSeconds;
+  }
+  if (!Number.isFinite(delaySeconds)) {
+    delaySeconds = 30;
+  }
+  delaySeconds = Math.min(180, Math.max(0, delaySeconds));
+  const delayMs = delaySeconds * 1000;
   const timer = setTimeout(() => {
+    if (token !== clipboardClearToken) {
+      return;
+    }
+
     if (clipboard.readText() === value) {
       clipboard.clear();
     }
-  }, clearAfterSeconds * 1000);
+  }, delayMs);
 
   timer.unref?.();
 }
@@ -1212,11 +1675,21 @@ async function copyEntrySecret(entryId, field) {
   const currentSession = ensureUnlockedSession();
   const entry = currentSession.payload.entries.find((candidate) => candidate.id === entryId);
 
-  if (!entry || (field !== "username" && field !== "password")) {
+  if (!entry || (field !== "username" && field !== "password" && field !== "totp")) {
     throw new Error("errors.unexpected");
   }
 
-  const value = entry[field];
+  let value = "";
+  if (field === "totp") {
+    if (!entry.totpSecret) {
+      return null;
+    }
+
+    value = totp.generateTotpCode(entry.totpSecret).code;
+  } else {
+    value = entry[field];
+  }
+
   if (!value) {
     return null;
   }
@@ -1225,6 +1698,26 @@ async function copyEntrySecret(entryId, field) {
   return {
     entryId: entry.id,
     field,
+  };
+}
+
+function assertUnlocked() {
+  ensureUnlockedSession();
+}
+
+function getAutotypeJob(entryId) {
+  const currentSession = ensureUnlockedSession();
+  const entry = currentSession.payload.entries.find((candidate) => candidate.id === entryId);
+  if (!entry) {
+    throw new Error("errors.unexpected");
+  }
+
+  return {
+    delayMs: currentSession.payload.settings.autotypeDelayMs,
+    steps: autotype.buildAutotypeSequence(
+      entry,
+      currentSession.payload.settings.autotypePressEnter,
+    ),
   };
 }
 
@@ -1254,6 +1747,24 @@ function getShortcutAssignments() {
       });
     }
 
+    if (entry.totpShortcut) {
+      assignments.push({
+        accelerator: entry.totpShortcut,
+        entryId: entry.id,
+        field: "totp",
+        kind: isMouseShortcut(entry.totpShortcut) ? "mouse" : "keyboard",
+      });
+    }
+
+    if (entry.autotypeShortcut) {
+      assignments.push({
+        accelerator: entry.autotypeShortcut,
+        entryId: entry.id,
+        field: "autotype",
+        kind: isMouseShortcut(entry.autotypeShortcut) ? "mouse" : "keyboard",
+      });
+    }
+
     return assignments;
   });
 }
@@ -1269,14 +1780,21 @@ module.exports = {
   deleteFolder,
   exportEntries,
   importEntries,
+  importExternalEntries,
   reorderEntries,
   reorderFolders,
   deleteEntry,
+  restoreEntry,
+  purgeTrashEntry,
+  emptyTrash,
   updateSettings,
   changeMasterPassword,
   copyToClipboard,
   copyEntrySecret,
   getShortcutAssignments,
+  assertUnlocked,
+  getAutotypeJob,
   isMouseShortcut,
+  isSafeKdfConfig,
   normalizeShortcutInput,
 };

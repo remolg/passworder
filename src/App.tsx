@@ -7,6 +7,7 @@ import {
   List,
   LockKeyhole,
   Menu,
+  HeartPulse,
   Minus,
   Settings2,
   Shield,
@@ -18,7 +19,9 @@ import { DeleteEntryDialog } from "@/components/delete-entry-dialog";
 import { EntryDetailView } from "@/components/entry-detail-view";
 import { FoldersPage } from "@/components/folders-page";
 import { PasswordGeneratorCard } from "@/components/password-generator-card";
+import { PasswordHealthPage } from "@/components/password-health-page";
 import { PasswordList } from "@/components/password-list";
+import { TrashPage } from "@/components/trash-page";
 import { QuickAddForm } from "@/components/quick-add-form";
 import { UnlockScreen } from "@/components/unlock-screen";
 import { VaultSettingsCard } from "@/components/vault-settings-card";
@@ -27,14 +30,18 @@ import { useVaultController } from "@/hooks/use-vault-controller";
 import {
   appUpdates,
   entryCopyEvents,
+  runtimeNotices,
   appWindow,
+  vaultApi,
   shortcutRuntime,
   supportsEntryReorder,
   supportsFolderReorder,
+  toUpdateErrorKey,
 } from "@/lib/desktop";
 import {
   getStoredLanguage,
   I18nProvider,
+  isTranslationKey,
   persistLanguage,
   type TranslationKey,
   useI18n,
@@ -42,6 +49,8 @@ import {
 import { getLogoOption } from "@/lib/logo-catalog";
 import { getDefaultGeneratorOptions } from "@/lib/password-generator-preferences";
 import { generatePassword } from "@/lib/password-generator";
+import { generateTotpCode } from "@/lib/totp";
+import { isSafeHttpUrl } from "@/lib/safe-url";
 import { cn } from "@/lib/utils";
 import {
   AppLanguage,
@@ -64,12 +73,23 @@ const DEFAULT_QUICK_ADD_VALUES: EntryFormValues = {
   usernameShortcut: "",
   password: "",
   passwordShortcut: "",
+  totpSecret: "",
+  totpShortcut: "",
+  autotypeShortcut: "",
   url: "",
   notes: "",
   tags: "",
+  customLogoDataUrl: "",
+  favorite: false,
 };
 
-type SectionId = "passwords" | "folders" | "quick-add" | "generator" | "settings";
+type SectionId =
+  | "passwords"
+  | "folders"
+  | "quick-add"
+  | "generator"
+  | "health"
+  | "settings";
 
 const NAV_ITEMS: Array<{
   id: SectionId;
@@ -80,6 +100,7 @@ const NAV_ITEMS: Array<{
   { id: "folders", labelKey: "nav.folders", icon: Folder },
   { id: "quick-add", labelKey: "nav.quickAdd", icon: KeyRound },
   { id: "generator", labelKey: "nav.generator", icon: WandSparkles },
+  { id: "health", labelKey: "nav.health", icon: HeartPulse },
   { id: "settings", labelKey: "nav.settings", icon: Settings2 },
 ];
 
@@ -96,6 +117,7 @@ export default function App() {
 
   useEffect(() => {
     persistLanguage(language);
+    void appWindow.setUiLanguage(language);
   }, [language]);
 
   return (
@@ -124,6 +146,7 @@ function AppContent({
   );
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
+  const [showTrash, setShowTrash] = useState(false);
   const [selectedEntry, setSelectedEntry] = useState<VaultEntry | null>(null);
   const [entryDetailBackSection, setEntryDetailBackSection] =
     useState<SectionId>("passwords");
@@ -210,6 +233,12 @@ function AppContent({
   }, [controller.notice, controller.error, controller]);
 
   useEffect(() => {
+    return runtimeNotices.subscribe((event) => {
+      showLocalStatus(event.key, event.tone === "notice" ? "notice" : "error");
+    });
+  }, []);
+
+  useEffect(() => {
     let sequence = 0;
 
     return entryCopyEvents.subscribe((event) => {
@@ -259,10 +288,7 @@ function AppContent({
     onLock: () => controller.lockVault(false),
   });
   const shortcutsSuspended =
-    Boolean(controller.payload) &&
-    (activeSection === "quick-add" ||
-      Boolean(selectedEntry) ||
-      nestedShortcutsSuspended);
+    Boolean(controller.payload) && nestedShortcutsSuspended;
 
   useEffect(() => {
     if (!appWindow.supportsShowShortcut()) {
@@ -311,7 +337,42 @@ function AppContent({
       event.preventDefault();
       event.stopPropagation();
 
-      const value = match.field === "username" ? match.entry.username : match.entry.password;
+      const value =
+        match.field === "username"
+          ? match.entry.username
+          : match.field === "password"
+            ? match.entry.password
+            : "";
+
+      if (match.field === "autotype") {
+        void vaultApi.runAutotype(match.entry.id).catch(() => {});
+        return;
+      }
+
+      if (match.field === "totp") {
+        void generateTotpCode(match.entry.totpSecret)
+          .then((result) => handleCopy(result.code))
+          .then((success) => {
+            if (!success) {
+              return;
+            }
+
+            const sequence = Date.now();
+            setExternalCopyFeedback({
+              entryId: match.entry.id,
+              field: "totp",
+              sequence,
+            });
+            setExternalCopyNotice("notice.copiedToClipboard");
+          })
+          .catch(() => {});
+        return;
+      }
+
+      if (!value) {
+        return;
+      }
+
       void handleCopy(value).then((success) => {
         if (!success) {
           return;
@@ -364,10 +425,22 @@ function AppContent({
   }, [availableTags, language, selectedTag]);
 
   useEffect(() => {
-    if (activeSection !== "folders" && nestedShortcutsSuspended) {
-      setNestedShortcutsSuspended(false);
+    setNestedShortcutsSuspended(false);
+  }, [activeSection, selectedEntry?.id]);
+
+  useEffect(() => {
+    if (controller.payload) {
+      return;
     }
-  }, [activeSection, nestedShortcutsSuspended]);
+
+    setShowTrash(false);
+    setSelectedEntry(null);
+    setPendingDeleteEntry(null);
+    setQuickAddValues(DEFAULT_QUICK_ADD_VALUES);
+    setExternalCopyFeedback(null);
+    setExternalCopyNotice(null);
+    setNestedShortcutsSuspended(false);
+  }, [controller.payload]);
 
   if (controller.loading) {
     return (
@@ -423,8 +496,10 @@ function AppContent({
     );
   }
 
-  const filteredEntries = controller.payload.entries.filter((entry) =>
-    matchesFilters(entry, searchTerm, selectedTag, language, folderNameById),
+  const filteredEntries = sortFavoritesFirst(
+    controller.payload.entries.filter((entry) =>
+      matchesFilters(entry, searchTerm, selectedTag, language, folderNameById),
+    ),
   );
 
   function showLocalStatus(key: string, tone: "notice" | "error" = "notice") {
@@ -445,23 +520,36 @@ function AppContent({
     }
 
     return !controller.payload?.entries.some((entry) => {
-      const sameUsernameShortcut = field === "usernameShortcut" && entry.id === entryId;
-      const samePasswordShortcut = field === "passwordShortcut" && entry.id === entryId;
+      const sameEntryField =
+        (field === "usernameShortcut" && entry.id === entryId) ||
+        (field === "passwordShortcut" && entry.id === entryId) ||
+        (field === "totpShortcut" && entry.id === entryId) ||
+        (field === "autotypeShortcut" && entry.id === entryId);
 
-      if (!sameUsernameShortcut && entry.usernameShortcut === shortcut) {
-        return true;
+      if (sameEntryField) {
+        return false;
       }
 
-      if (!samePasswordShortcut && entry.passwordShortcut === shortcut) {
-        return true;
-      }
-
-      return false;
+      return (
+        entry.usernameShortcut === shortcut ||
+        entry.passwordShortcut === shortcut ||
+        entry.totpShortcut === shortcut ||
+        entry.autotypeShortcut === shortcut
+      );
     });
   }
 
   function handleShortcutRejected(messageKey: string) {
     showLocalStatus(messageKey, "error");
+  }
+
+  function handleOpenUrl(url: string) {
+    if (!isSafeHttpUrl(url)) {
+      showLocalStatus("errors.urlUnsafe", "error");
+      return;
+    }
+
+    void appWindow.openExternal(url.trim());
   }
 
   async function handleQuickAddSubmit() {
@@ -553,8 +641,6 @@ function AppContent({
   }
 
   function handleOpenFolderEntry(entry: VaultEntry) {
-    void shortcutRuntime.setSuspended(true);
-    shortcutsSuspendedRef.current = true;
     setExternalCopyFeedback(null);
     setExternalCopyNotice(null);
     setEntryDetailBackSection("folders");
@@ -563,12 +649,20 @@ function AppContent({
   }
 
   function handleOpenPasswordEntry(entry: VaultEntry) {
-    void shortcutRuntime.setSuspended(true);
-    shortcutsSuspendedRef.current = true;
     setExternalCopyFeedback(null);
     setExternalCopyNotice(null);
     setEntryDetailBackSection("passwords");
     setSelectedEntry(entry);
+  }
+
+  async function handleToggleFavorite(entry: VaultEntry, favorite: boolean) {
+    const success = await controller.saveEntry(
+      toMutationInputFromEntry(entry, { favorite }),
+      { quiet: true },
+    );
+    if (success) {
+      autoLock.touch();
+    }
   }
 
   async function handleSaveEdit(values: EntryFormValues) {
@@ -587,6 +681,11 @@ function AppContent({
     if (success) {
       autoLock.touch();
     }
+  }
+
+  async function handlePasswordListReorder(entryIds: string[]) {
+    const stored = controller.payload?.entries ?? [];
+    await handleReorder(applyFavoriteGroupedReorder(stored, entryIds));
   }
 
   async function handleReorderFolders(folderIds: string[]) {
@@ -755,6 +854,7 @@ function AppContent({
                             activeSection === "quick-add" ? "passwords" : activeSection,
                           );
                         }
+                        setShowTrash(false);
                         setActiveSection(id);
                       }}
                       className={cn(
@@ -779,52 +879,93 @@ function AppContent({
             </aside>
 
             <div className="h-full min-h-0 overflow-hidden">
-              {activeSection === "passwords" ? (
-                selectedEntry ? (
-                  <EntryDetailView
-                    entry={selectedEntry}
-                    folders={controller.payload.folders}
-                    busy={controller.busy}
-                    onBack={() => {
-                      setSelectedEntry(null);
-                      setActiveSection(entryDetailBackSection);
-                    }}
-                    onCopyPassword={handleCopy}
-                    isShortcutAvailable={(shortcut, field) =>
-                      isShortcutAvailable(selectedEntry.id, shortcut, field)
-                    }
-                    onShortcutRejected={handleShortcutRejected}
-                    onDelete={handleDeleteRequest}
-                    onSave={handleSaveEdit}
-                  />
-                ) : (
-                  <PasswordList
-                    entries={filteredEntries}
-                    totalEntries={controller.payload.entries.length}
-                    availableTags={availableTags}
-                    folderNameById={folderNameById}
-                    selectedTag={selectedTag}
-                    searchTerm={searchTerm}
-                    onSearchChange={setSearchTerm}
-                    onTagSelect={handleTagSelect}
-                    onClearFilters={handleClearFilters}
-                    onOpenDetails={handleOpenPasswordEntry}
-                    dragEnabled={supportsEntryReorder()}
-                    externalCopyFeedback={externalCopyFeedback}
-                    filterActive={Boolean(searchTerm.trim()) || Boolean(selectedTag)}
-                    onReorder={handleReorder}
-                    onCopyUsername={(entry) => handleCopy(entry.username)}
-                    onCopyPassword={(entry) => handleCopy(entry.password)}
-                    onCreateNew={() => {
-                      setSelectedEntry(null);
-                      setQuickAddBackSection("passwords");
-                      setActiveSection("quick-add");
-                    }}
-                  />
-                )
+              {showTrash ? (
+                <TrashPage
+                  items={controller.payload.trash ?? []}
+                  busy={controller.busy}
+                  onBack={() => setShowTrash(false)}
+                  onRestore={(entry) => {
+                    void controller.restoreEntry(entry.id).then((success) => {
+                      if (success) {
+                        autoLock.touch();
+                      }
+                    });
+                  }}
+                  onPurge={(entry) => {
+                    void controller.purgeTrashEntry(entry.id).then((success) => {
+                      if (success) {
+                        autoLock.touch();
+                      }
+                    });
+                  }}
+                  onEmpty={() => {
+                    void controller.emptyTrash().then((success) => {
+                      if (success) {
+                        autoLock.touch();
+                      }
+                    });
+                  }}
+                />
               ) : null}
 
-              {activeSection === "folders" ? (
+              {activeSection === "passwords" && !showTrash ? (
+                <div className="relative h-full min-h-0 overflow-hidden">
+                  <div className={cn("h-full min-h-0", selectedEntry && "hidden")}>
+                    <PasswordList
+                      entries={filteredEntries}
+                      totalEntries={controller.payload.entries.length}
+                      availableTags={availableTags}
+                      folderNameById={folderNameById}
+                      selectedTag={selectedTag}
+                      searchTerm={searchTerm}
+                      onSearchChange={setSearchTerm}
+                      onTagSelect={handleTagSelect}
+                      onClearFilters={handleClearFilters}
+                      onOpenDetails={handleOpenPasswordEntry}
+                      dragEnabled={supportsEntryReorder()}
+                      externalCopyFeedback={externalCopyFeedback}
+                      filterActive={Boolean(searchTerm.trim()) || Boolean(selectedTag)}
+                      onReorder={handlePasswordListReorder}
+                      onCopyUsername={(entry) => handleCopy(entry.username)}
+                      onCopyPassword={(entry) => handleCopy(entry.password)}
+                      onCopyTotp={handleCopy}
+                      visible={!selectedEntry}
+                      onCreateNew={() => {
+                        setSelectedEntry(null);
+                        setQuickAddBackSection("passwords");
+                        setActiveSection("quick-add");
+                      }}
+                    />
+                  </div>
+                  {selectedEntry ? (
+                    <div className="absolute inset-0 min-h-0 overflow-hidden">
+                      <EntryDetailView
+                        entry={selectedEntry}
+                        folders={controller.payload.folders}
+                        busy={controller.busy}
+                        onBack={() => {
+                          setSelectedEntry(null);
+                          setActiveSection(entryDetailBackSection);
+                        }}
+                        onCopyPassword={handleCopy}
+                        onOpenUrl={handleOpenUrl}
+                        isShortcutAvailable={(shortcut, field) =>
+                          isShortcutAvailable(selectedEntry.id, shortcut, field)
+                        }
+                        onShortcutRejected={handleShortcutRejected}
+                        onShortcutSuspendChange={setNestedShortcutsSuspended}
+                        onDelete={handleDeleteRequest}
+                        onSave={handleSaveEdit}
+                        onToggleFavorite={(favorite) =>
+                          void handleToggleFavorite(selectedEntry, favorite)
+                        }
+                      />
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {activeSection === "folders" && !showTrash ? (
                 <FoldersPage
                   folders={controller.payload.folders}
                   entries={controller.payload.entries}
@@ -845,7 +986,7 @@ function AppContent({
                 />
               ) : null}
 
-              {activeSection === "quick-add" ? (
+              {activeSection === "quick-add" && !showTrash ? (
                 <QuickAddForm
                   values={quickAddValues}
                   folders={controller.payload.folders}
@@ -858,32 +999,56 @@ function AppContent({
                     }))
                   }
                   onCopyPassword={handleCopy}
+                  onOpenUrl={handleOpenUrl}
                   isShortcutAvailable={(shortcut, field) =>
                     isShortcutAvailable(quickAddValues.id, shortcut, field)
                   }
                   onShortcutRejected={handleShortcutRejected}
+                  onShortcutSuspendChange={setNestedShortcutsSuspended}
                   onGeneratePassword={generateInlinePassword}
                   onSubmit={handleQuickAddSubmit}
                 />
               ) : null}
 
-              {activeSection === "generator" ? (
+              {activeSection === "generator" && !showTrash ? (
                 <PasswordGeneratorCard
                   onApply={applyGeneratedPassword}
                   onCopy={handleCopy}
                 />
               ) : null}
 
-              {activeSection === "settings" ? (
+              {activeSection === "health" && !showTrash ? (
+                <PasswordHealthPage
+                  entries={controller.payload.entries}
+                  onOpenEntry={(entry) => {
+                    setEntryDetailBackSection("health");
+                    setSelectedEntry(entry);
+                    setActiveSection("passwords");
+                  }}
+                />
+              ) : null}
+
+              {activeSection === "settings" && !showTrash ? (
                 <VaultSettingsCard
                   busy={controller.busy}
                   settings={controller.payload.settings}
+                  trashCount={(controller.payload.trash ?? []).length}
+                  onOpenTrash={() => {
+                    setSelectedEntry(null);
+                    setShowTrash(true);
+                  }}
                   storagePath={controller.status.storagePath}
                   usedShortcuts={controller.payload.entries.flatMap((entry) =>
-                    [entry.usernameShortcut, entry.passwordShortcut].filter(Boolean),
+                    [
+                      entry.usernameShortcut,
+                      entry.passwordShortcut,
+                      entry.totpShortcut,
+                      entry.autotypeShortcut,
+                    ].filter(Boolean),
                   )}
                   onExport={controller.exportEntries}
                   onImport={controller.importEntries}
+                  onImportExternal={controller.importExternalEntries}
                   onChange={handleSettingsChange}
                   onChangeMasterPassword={handleMasterPasswordChange}
                   onShowShortcutChange={setAppShowShortcut}
@@ -915,13 +1080,73 @@ function toMutationInput(values: EntryFormValues): EntryMutationInput {
     usernameShortcut: values.usernameShortcut,
     password: values.password,
     passwordShortcut: values.passwordShortcut,
+    totpSecret: values.totpSecret,
+    totpShortcut: values.totpShortcut,
+    autotypeShortcut: values.autotypeShortcut,
     url: values.url.trim(),
     notes: values.notes.trim(),
     tags: values.tags
       .split(",")
       .map((tag) => tag.trim())
       .filter(Boolean),
+    customLogoDataUrl: values.customLogoDataUrl.trim() || undefined,
+    favorite: values.favorite,
   };
+}
+
+function toMutationInputFromEntry(
+  entry: VaultEntry,
+  patch?: Partial<EntryMutationInput>,
+): EntryMutationInput {
+  return {
+    id: entry.id,
+    service: entry.service,
+    logoId: entry.logoId,
+    folderId: entry.folderId,
+    username: entry.username,
+    usernameShortcut: entry.usernameShortcut,
+    password: entry.password,
+    passwordShortcut: entry.passwordShortcut,
+    totpSecret: entry.totpSecret,
+    totpShortcut: entry.totpShortcut,
+    autotypeShortcut: entry.autotypeShortcut,
+    url: entry.url,
+    notes: entry.notes,
+    tags: entry.tags,
+    customLogoDataUrl: entry.customLogoDataUrl,
+    favorite: Boolean(entry.favorite),
+    ...patch,
+  };
+}
+
+function applyFavoriteGroupedReorder(storedEntries: VaultEntry[], displayIds: string[]) {
+  const storedIds = storedEntries.map((entry) => entry.id);
+  if (
+    storedIds.length !== displayIds.length ||
+    storedIds.some((id) => !displayIds.includes(id))
+  ) {
+    return displayIds;
+  }
+
+  const entryById = new Map(storedEntries.map((entry) => [entry.id, entry]));
+  const favoriteIds = displayIds.filter((id) => entryById.get(id)?.favorite);
+  const restIds = displayIds.filter((id) => !entryById.get(id)?.favorite);
+  let favoriteIndex = 0;
+  let restIndex = 0;
+
+  return storedIds.map((id) => {
+    if (entryById.get(id)?.favorite) {
+      return favoriteIds[favoriteIndex++] ?? id;
+    }
+
+    return restIds[restIndex++] ?? id;
+  });
+}
+
+function sortFavoritesFirst(entries: VaultEntry[]) {
+  const favorites = entries.filter((entry) => entry.favorite);
+  const rest = entries.filter((entry) => !entry.favorite);
+  return [...favorites, ...rest];
 }
 
 function matchesFilters(
@@ -1032,6 +1257,20 @@ function findShortcutEntry(entries: VaultEntry[], shortcut: string) {
         field: "password" as const,
       };
     }
+
+    if (entry.totpShortcut === shortcut) {
+      return {
+        entry,
+        field: "totp" as const,
+      };
+    }
+
+    if (entry.autotypeShortcut === shortcut) {
+      return {
+        entry,
+        field: "autotype" as const,
+      };
+    }
   }
 
   return null;
@@ -1089,8 +1328,10 @@ function WindowShell({
         </div>
       </header>
 
-      <div className="relative z-10 flex min-h-0 flex-1 flex-col">{children}</div>
-      {footer}
+      <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden">
+        {children}
+      </div>
+      <div className="relative z-20 shrink-0">{footer}</div>
     </main>
   );
 }
@@ -1248,11 +1489,9 @@ function StatusBar({
       setUpdateDownloadState({
         status: "error",
         progress: 0,
-        error:
-          caughtError instanceof Error
-            ? caughtError.message
-            : "errors.updateDownloadFailed",
+        error: toUpdateErrorKey(caughtError),
       });
+      await appWindow.openExternal(footerActionUrl);
       return;
     }
 
@@ -1292,8 +1531,12 @@ function StatusBar({
           >
             {hasUpdate ? <Download className="h-3 w-3 shrink-0" /> : null}
             <span className="truncate">
-              {updateDownloadFailed && updateDownloadState?.error
-                ? resolveText(updateDownloadState.error)
+              {updateDownloadFailed
+                ? resolveText(
+                    isTranslationKey(updateDownloadState?.error ?? "")
+                      ? updateDownloadState?.error
+                      : "errors.updateDownloadFailed",
+                  )
                 : footerActionLabel}
             </span>
           </button>

@@ -6,45 +6,72 @@ import {
   Eye,
   EyeOff,
   Folder,
+  Globe,
+  History,
+  ImagePlus,
   Keyboard,
+  QrCode,
+  ScanLine,
   WandSparkles,
 } from "lucide-react";
 
 import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { ServiceLogoBadge } from "@/components/service-logo-badge";
 import { ShortcutCaptureInput } from "@/components/shortcut-capture-input";
+import { TotpCode } from "@/components/totp-code";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useI18n } from "@/lib/i18n";
 import { getLogoOption, LOGO_OPTIONS } from "@/lib/logo-catalog";
+import { vaultApi } from "@/lib/desktop";
+import { getPasswordStrength } from "@/lib/password-strength";
+import { isSafeHttpUrl } from "@/lib/safe-url";
 import { cn, isMacRuntime } from "@/lib/utils";
-import { EntryFormValues, ShortcutFormField, VaultFolder } from "@/types/vault";
+import {
+  EntryFormValues,
+  PasswordHistoryItem,
+  ShortcutFormField,
+  VaultFolder,
+} from "@/types/vault";
 
 interface EntryFormFieldsProps {
   values: EntryFormValues;
   folders?: VaultFolder[];
-  onChange: (field: keyof EntryFormValues, value: string) => void;
+  passwordHistory?: PasswordHistoryItem[];
+  onChange: <K extends keyof EntryFormValues>(
+    field: K,
+    value: EntryFormValues[K],
+  ) => void;
   onCopyPassword?: (value: string) => Promise<boolean>;
   onGeneratePassword?: () => void;
+  onOpenUrl?: (url: string) => void;
   isShortcutAvailable?: (shortcut: string, field: ShortcutFormField) => boolean;
   onShortcutRejected?: (messageKey: string) => void;
+  onShortcutSuspendChange?: (suspended: boolean) => void;
 }
 
 export function EntryFormFields({
   values,
   folders = [],
+  passwordHistory = [],
   onChange,
   onCopyPassword,
   onGeneratePassword,
+  onOpenUrl,
   isShortcutAvailable,
   onShortcutRejected,
+  onShortcutSuspendChange,
 }: EntryFormFieldsProps) {
   const { language, t } = useI18n();
   const [showPassword, setShowPassword] = useState(false);
+  const [showTotpSecret, setShowTotpSecret] = useState(false);
+  const [totpQrBusy, setTotpQrBusy] = useState(false);
   const [logoPickerOpen, setLogoPickerOpen] = useState(false);
   const [folderPickerOpen, setFolderPickerOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const folderPickerRef = useRef<HTMLDivElement>(null);
+  const customLogoInputRef = useRef<HTMLInputElement>(null);
   const copyFeedback = useCopyFeedback();
   const strength = getPasswordStrength(values.password);
   const passwordCopied = copyFeedback.isCopied("password");
@@ -90,7 +117,33 @@ export function EntryFormFields({
     }
   }
 
+  function handleCustomLogoFile(file: File | undefined) {
+    if (!file) {
+      return;
+    }
+
+    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+      onShortcutRejected?.("errors.customLogoInvalid");
+      return;
+    }
+
+    if (file.size > 64 * 1024) {
+      onShortcutRejected?.("errors.customLogoTooLarge");
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      onChange("customLogoDataUrl", result);
+      onChange("logoId", "");
+      setLogoPickerOpen(false);
+    };
+    reader.readAsDataURL(file);
+  }
+
   function handleLogoSelect(nextLogoId: string) {
+    onChange("customLogoDataUrl", "");
     if (values.logoId === nextLogoId) {
       return;
     }
@@ -133,9 +186,14 @@ export function EntryFormFields({
       return;
     }
 
-    const otherField =
-      field === "usernameShortcut" ? "passwordShortcut" : "usernameShortcut";
-    if (values[otherField] === value) {
+    const otherShortcuts: ShortcutFormField[] = [
+      "usernameShortcut",
+      "passwordShortcut",
+      "totpShortcut",
+      "autotypeShortcut",
+    ].filter((candidate) => candidate !== field) as ShortcutFormField[];
+
+    if (otherShortcuts.some((candidate) => values[candidate] === value)) {
       onShortcutRejected?.("errors.shortcutDuplicate");
       return;
     }
@@ -150,6 +208,41 @@ export function EntryFormFields({
 
   function handleShortcutRejected(messageKey: string) {
     onShortcutRejected?.(messageKey);
+  }
+
+  async function handleTotpQr(source: "clipboard" | "file") {
+    if (totpQrBusy) {
+      return;
+    }
+
+    setTotpQrBusy(true);
+    try {
+      const result =
+        source === "clipboard"
+          ? await vaultApi.decodeTotpQrFromClipboard()
+          : await vaultApi.decodeTotpQrFromFile();
+
+      if (result.cancelled) {
+        return;
+      }
+
+      if (result.error) {
+        onShortcutRejected?.(result.error);
+        return;
+      }
+
+      if (result.secret) {
+        onChange("totpSecret", result.secret);
+      }
+    } catch (caughtError) {
+      const message =
+        caughtError instanceof Error && caughtError.message.startsWith("errors.")
+          ? caughtError.message
+          : "errors.totpQrNotFound";
+      onShortcutRejected?.(message);
+    } finally {
+      setTotpQrBusy(false);
+    }
   }
 
   return (
@@ -175,6 +268,7 @@ export function EntryFormFields({
               <ServiceLogoBadge
                 service={values.service}
                 logoId={values.logoId}
+                customLogoDataUrl={values.customLogoDataUrl}
                 className="h-10 w-10 shrink-0 rounded-[12px]"
                 imageClassName="h-5 w-5"
                 fallbackClassName="text-[16px]"
@@ -207,6 +301,33 @@ export function EntryFormFields({
                   fallbackClassName="text-[18px]"
                 />
               </LogoPickerButton>
+
+              <LogoPickerButton
+                active={Boolean(values.customLogoDataUrl)}
+                label={t("fields.customLogo")}
+                onClick={() => customLogoInputRef.current?.click()}
+              >
+                {values.customLogoDataUrl ? (
+                  <img
+                    src={values.customLogoDataUrl}
+                    alt=""
+                    className="h-6 w-6 object-contain"
+                    draggable={false}
+                  />
+                ) : (
+                  <ImagePlus className="h-4 w-4 text-primary" />
+                )}
+              </LogoPickerButton>
+              <input
+                ref={customLogoInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                className="hidden"
+                onChange={(event) => {
+                  handleCustomLogoFile(event.target.files?.[0]);
+                  event.target.value = "";
+                }}
+              />
 
               {LOGO_OPTIONS.map((logo) => (
                 <LogoPickerButton
@@ -299,12 +420,25 @@ export function EntryFormFields({
       ) : null}
 
       <FieldGroup label={t("fields.url")} htmlFor="url">
-        <Input
-          id="url"
-          value={values.url}
-          onChange={(event) => onChange("url", event.target.value)}
-          placeholder={t("fields.urlPlaceholder")}
-        />
+        <div className="relative">
+          <Input
+            id="url"
+            value={values.url}
+            onChange={(event) => onChange("url", event.target.value)}
+            placeholder={t("fields.urlPlaceholder")}
+            className={isSafeHttpUrl(values.url) ? "pr-10" : undefined}
+          />
+          {isSafeHttpUrl(values.url) && onOpenUrl ? (
+            <div className="absolute right-2 top-1/2 -translate-y-1/2">
+              <InlineActionButton
+                label={t("fields.openUrl")}
+                onClick={() => onOpenUrl(values.url.trim())}
+              >
+                <Globe className="h-3.5 w-3.5" />
+              </InlineActionButton>
+            </div>
+          ) : null}
+        </div>
       </FieldGroup>
 
       <FieldGroup label={t("fields.username")} htmlFor="username">
@@ -392,7 +526,143 @@ export function EntryFormFields({
             {t(strength.labelKey)}
           </span>
         </div>
+
+        {passwordHistory.length > 0 ? (
+          <div className="mt-3 rounded-[14px] border border-white/[0.06] bg-white/[0.02] p-3">
+            <button
+              type="button"
+              onClick={() => setHistoryOpen((current) => !current)}
+              className="flex w-full items-center justify-between gap-2 text-left"
+            >
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-foreground">
+                <History className="h-3.5 w-3.5 text-primary" />
+                {t("fields.passwordHistory")}
+              </span>
+              <ChevronDown
+                className={cn(
+                  "h-3.5 w-3.5 text-muted-foreground transition-transform",
+                  historyOpen && "rotate-180",
+                )}
+              />
+            </button>
+            {historyOpen ? (
+              <ul className="mt-3 space-y-2">
+                {passwordHistory.map((item, index) => {
+                  const historyKey = `history:${index}`;
+                  const historyCopied = copyFeedback.isCopied(historyKey);
+
+                  return (
+                    <li
+                      key={`${item.changedAt}-${index}`}
+                      className="rounded-[12px] border border-white/[0.06] bg-white/[0.02] px-3 py-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="min-w-0 truncate font-mono text-[12px] text-foreground">
+                          {showPassword ? item.password : "\u2022".repeat(Math.max(item.password.length, 8))}
+                        </p>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {onCopyPassword ? (
+                            <InlineActionButton
+                              label={t("fields.copyPassword")}
+                              active={historyCopied}
+                              onClick={() => {
+                                void onCopyPassword(item.password).then((success) => {
+                                  if (success) {
+                                    copyFeedback.markCopied(historyKey);
+                                  }
+                                });
+                              }}
+                            >
+                              {historyCopied ? (
+                                <Check className="h-3.5 w-3.5" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                              )}
+                            </InlineActionButton>
+                          ) : null}
+                        </div>
+                      </div>
+                      <div className="mt-1.5 flex items-center justify-between gap-2">
+                        <p className="text-[10px] text-muted-foreground">
+                          {new Date(item.changedAt).toLocaleString(locale)}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => onChange("password", item.password)}
+                          className="text-[11px] font-medium text-primary transition-colors hover:text-primary/85"
+                        >
+                          {t("fields.useHistoryPassword")}
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
       </div>
+
+      <FieldGroup label={t("fields.totpSecret")} htmlFor="totpSecret">
+        <div className="relative">
+          <Input
+            id="totpSecret"
+            type={showTotpSecret ? "text" : "password"}
+            value={values.totpSecret}
+            onChange={(event) => onChange("totpSecret", event.target.value)}
+            placeholder={t("fields.totpSecretPlaceholder")}
+            className="pr-10"
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <div className="absolute right-2 top-1/2 -translate-y-1/2">
+            <InlineActionButton
+              label={
+                showTotpSecret ? t("fields.hideTotpSecret") : t("fields.showTotpSecret")
+              }
+              onClick={() => setShowTotpSecret((current) => !current)}
+            >
+              {showTotpSecret ? (
+                <EyeOff className="h-3.5 w-3.5" />
+              ) : (
+                <Eye className="h-3.5 w-3.5" />
+              )}
+            </InlineActionButton>
+          </div>
+        </div>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={totpQrBusy}
+            onClick={() => void handleTotpQr("clipboard")}
+            className="inline-flex h-8 items-center gap-1.5 rounded-[10px] border border-white/[0.08] bg-white/[0.03] px-2.5 text-[11px] font-medium text-foreground transition-colors hover:bg-white/[0.06] disabled:opacity-50"
+          >
+            <ScanLine className="h-3.5 w-3.5 text-primary" />
+            {t("fields.totpPasteQr")}
+          </button>
+          <button
+            type="button"
+            disabled={totpQrBusy}
+            onClick={() => void handleTotpQr("file")}
+            className="inline-flex h-8 items-center gap-1.5 rounded-[10px] border border-white/[0.08] bg-white/[0.03] px-2.5 text-[11px] font-medium text-foreground transition-colors hover:bg-white/[0.06] disabled:opacity-50"
+          >
+            <QrCode className="h-3.5 w-3.5 text-primary" />
+            {t("fields.totpOpenQr")}
+          </button>
+        </div>
+        {values.totpSecret.trim() ? (
+          <div className="mt-2 flex items-center justify-between gap-3">
+            <p className="text-[11px] leading-5 text-muted-foreground">
+              {t("fields.totpCode")}
+            </p>
+            <TotpCode secret={values.totpSecret} onCopy={onCopyPassword} />
+          </div>
+        ) : (
+          <p className="text-[11px] leading-5 text-muted-foreground">
+            {t("fields.totpSecretHint")}
+          </p>
+        )}
+      </FieldGroup>
 
       <FieldGroup label={t("fields.notes")} htmlFor="notes">
         <Textarea
@@ -440,6 +710,8 @@ export function EntryFormFields({
               id="usernameShortcut"
               value={values.usernameShortcut}
               onChange={(value) => handleShortcutChange("usernameShortcut", value)}
+              onFocus={() => onShortcutSuspendChange?.(true)}
+              onBlur={() => onShortcutSuspendChange?.(false)}
               onRejected={handleShortcutRejected}
               placeholder={t("fields.shortcutPlaceholder")}
               clearLabel={t("fields.clearShortcut")}
@@ -456,6 +728,44 @@ export function EntryFormFields({
               id="passwordShortcut"
               value={values.passwordShortcut}
               onChange={(value) => handleShortcutChange("passwordShortcut", value)}
+              onFocus={() => onShortcutSuspendChange?.(true)}
+              onBlur={() => onShortcutSuspendChange?.(false)}
+              onRejected={handleShortcutRejected}
+              placeholder={t("fields.shortcutPlaceholder")}
+              clearLabel={t("fields.clearShortcut")}
+              labels={{
+                mouseBack: t("fields.mouseBack"),
+                mouseForward: t("fields.mouseForward"),
+                mouseMiddle: t("fields.mouseMiddle"),
+              }}
+            />
+          </FieldGroup>
+
+          <FieldGroup label={t("fields.autotypeShortcut")} htmlFor="autotypeShortcut">
+            <ShortcutCaptureInput
+              id="autotypeShortcut"
+              value={values.autotypeShortcut}
+              onChange={(value) => handleShortcutChange("autotypeShortcut", value)}
+              onFocus={() => onShortcutSuspendChange?.(true)}
+              onBlur={() => onShortcutSuspendChange?.(false)}
+              onRejected={handleShortcutRejected}
+              placeholder={t("fields.shortcutPlaceholder")}
+              clearLabel={t("fields.clearShortcut")}
+              labels={{
+                mouseBack: t("fields.mouseBack"),
+                mouseForward: t("fields.mouseForward"),
+                mouseMiddle: t("fields.mouseMiddle"),
+              }}
+            />
+          </FieldGroup>
+
+          <FieldGroup label={t("fields.totpShortcut")} htmlFor="totpShortcut">
+            <ShortcutCaptureInput
+              id="totpShortcut"
+              value={values.totpShortcut}
+              onChange={(value) => handleShortcutChange("totpShortcut", value)}
+              onFocus={() => onShortcutSuspendChange?.(true)}
+              onBlur={() => onShortcutSuspendChange?.(false)}
               onRejected={handleShortcutRejected}
               placeholder={t("fields.shortcutPlaceholder")}
               clearLabel={t("fields.clearShortcut")}
@@ -635,36 +945,4 @@ function syncTagsWithLogo(
   return tagsValue;
 }
 
-function getPasswordStrength(password: string) {
-  if (!password) {
-    return { segments: 0, labelKey: "strength.empty" as const };
-  }
 
-  let score = 0;
-  if (password.length >= 8) {
-    score += 1;
-  }
-  if (password.length >= 14) {
-    score += 1;
-  }
-  if (/\p{Lu}/u.test(password) && /\p{Ll}/u.test(password)) {
-    score += 1;
-  }
-  if (/\d/.test(password) || /[^\p{L}\d]/u.test(password)) {
-    score += 1;
-  }
-
-  if (score >= 4) {
-    return { segments: 4, labelKey: "strength.strong" as const };
-  }
-
-  if (score === 3) {
-    return { segments: 3, labelKey: "strength.medium" as const };
-  }
-
-  if (score === 2) {
-    return { segments: 2, labelKey: "strength.weak" as const };
-  }
-
-  return { segments: 1, labelKey: "strength.veryWeak" as const };
-}

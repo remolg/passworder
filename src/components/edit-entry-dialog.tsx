@@ -54,9 +54,14 @@ export function EditEntryDialog({
       usernameShortcut: entry.usernameShortcut,
       password: entry.password,
       passwordShortcut: entry.passwordShortcut,
+      totpSecret: entry.totpSecret,
+      totpShortcut: entry.totpShortcut,
+      autotypeShortcut: entry.autotypeShortcut,
       url: entry.url,
       notes: entry.notes,
       tags: entry.tags.join(", "),
+      customLogoDataUrl: entry.customLogoDataUrl ?? "",
+      favorite: Boolean(entry.favorite),
     });
   }, [entry]);
 
@@ -75,6 +80,7 @@ export function EditEntryDialog({
         <div className="max-h-[58vh] overflow-y-auto border-t border-white/[0.05] px-5 py-5">
           <EntryFormFields
             values={values}
+            passwordHistory={entry?.passwordHistory}
             onChange={(field, value) =>
               setValues((current) => ({
                 ...current,
@@ -117,8 +123,13 @@ function emptyValues(): EntryFormValues {
     usernameShortcut: "",
     password: "",
     passwordShortcut: "",
+    totpSecret: "",
+    totpShortcut: "",
+    autotypeShortcut: "",
     url: "",
     notes: "",
     tags: "",
+    customLogoDataUrl: "",
+    favorite: false,
   };
 }

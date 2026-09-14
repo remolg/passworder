@@ -7,10 +7,12 @@ import {
   KeyRound,
   Plus,
   Search,
+  Star,
   UserRound,
 } from "lucide-react";
 
 import { ServiceLogoBadge } from "@/components/service-logo-badge";
+import { TotpCode } from "@/components/totp-code";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useCopyFeedback } from "@/hooks/use-copy-feedback";
@@ -35,7 +37,9 @@ interface PasswordListProps {
   onReorder: (entryIds: string[]) => Promise<void> | void;
   onCopyUsername: (entry: VaultEntry) => Promise<boolean>;
   onCopyPassword: (entry: VaultEntry) => Promise<boolean>;
+  onCopyTotp?: (code: string) => Promise<boolean>;
   onCreateNew: () => void;
+  visible?: boolean;
 }
 
 interface DragOverlayState {
@@ -63,7 +67,9 @@ export function PasswordList({
   onReorder,
   onCopyUsername,
   onCopyPassword,
+  onCopyTotp,
   onCreateNew,
+  visible = true,
 }: PasswordListProps) {
   const { language, t } = useI18n();
   const copyFeedback = useCopyFeedback();
@@ -86,6 +92,8 @@ export function PasswordList({
   const displayEntriesRef = useRef<VaultEntry[]>(entries);
   const entriesRef = useRef(entries);
   const onReorderRef = useRef(onReorder);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const savedScrollTopRef = useRef(0);
   const reorderingEnabled = dragEnabled && !filterActive && entries.length > 1;
   const showingFilteredEmptyState = filterActive && totalEntries > 0 && entries.length === 0;
   const displayEntries = sortEntries(entries, previewEntryIds);
@@ -100,6 +108,17 @@ export function PasswordList({
   displayEntriesRef.current = displayEntries;
   entriesRef.current = entries;
   onReorderRef.current = onReorder;
+
+  useLayoutEffect(() => {
+    const node = scrollRef.current;
+    if (!node) {
+      return;
+    }
+
+    if (visible) {
+      node.scrollTop = savedScrollTopRef.current;
+    }
+  }, [visible]);
 
   useEffect(() => {
     if (selectedTag) {
@@ -349,20 +368,35 @@ export function PasswordList({
     const nextEntryId =
       sourceIndex < currentOrder.length - 1 ? currentOrder[sourceIndex + 1] : null;
 
+    const sourceEntry = displayEntriesRef.current.find((entry) => entry.id === sourceId);
+    const sourceFavorite = Boolean(sourceEntry?.favorite);
+
     if (nextEntryId) {
+      const nextEntry = displayEntriesRef.current.find((entry) => entry.id === nextEntryId);
       const nextNode = itemRefs.current.get(nextEntryId);
       const nextBounds = nextNode?.getBoundingClientRect();
 
-      if (nextBounds && draggedMidY >= nextBounds.top + nextBounds.height / 2) {
+      if (
+        Boolean(nextEntry?.favorite) === sourceFavorite &&
+        nextBounds &&
+        draggedMidY >= nextBounds.top + nextBounds.height / 2
+      ) {
         nextOrder = moveEntryId(currentOrder, sourceIndex, sourceIndex + 1);
       }
     }
 
     if (!nextOrder && previousEntryId) {
+      const previousEntry = displayEntriesRef.current.find(
+        (entry) => entry.id === previousEntryId,
+      );
       const previousNode = itemRefs.current.get(previousEntryId);
       const previousBounds = previousNode?.getBoundingClientRect();
 
-      if (previousBounds && draggedMidY <= previousBounds.top + previousBounds.height / 2) {
+      if (
+        Boolean(previousEntry?.favorite) === sourceFavorite &&
+        previousBounds &&
+        draggedMidY <= previousBounds.top + previousBounds.height / 2
+      ) {
         nextOrder = moveEntryId(currentOrder, sourceIndex, sourceIndex - 1);
       }
     }
@@ -473,10 +507,16 @@ export function PasswordList({
       <div className="mx-5 mt-3 h-px bg-white/[0.05]" />
 
       <div
+        ref={scrollRef}
         className={cn(
           "min-h-0 flex-1 overflow-y-auto px-5 pb-5",
           draggedEntryId && "cursor-grabbing select-none",
         )}
+        onScroll={() => {
+          if (scrollRef.current) {
+            savedScrollTopRef.current = scrollRef.current.scrollTop;
+          }
+        }}
       >
         {displayEntries.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center text-center">
@@ -527,6 +567,7 @@ export function PasswordList({
                       onCopyPassword={() =>
                         void handleCopy(`password:${entry.id}`, onCopyPassword, entry)
                       }
+                      onCopyTotp={onCopyTotp}
                       onCopyUsername={() =>
                         void handleCopy(`username:${entry.id}`, onCopyUsername, entry)
                       }
@@ -559,6 +600,7 @@ export function PasswordList({
                     onCopyPassword={() =>
                       void handleCopy(`password:${entry.id}`, onCopyPassword, entry)
                     }
+                    onCopyTotp={onCopyTotp}
                     onCopyUsername={() =>
                       void handleCopy(`username:${entry.id}`, onCopyUsername, entry)
                     }
@@ -604,6 +646,7 @@ export function PasswordList({
               onCopyPassword={() =>
                 void handleCopy(`password:${draggedEntry.id}`, onCopyPassword, draggedEntry)
               }
+              onCopyTotp={onCopyTotp}
               onCopyUsername={() =>
                 void handleCopy(`username:${draggedEntry.id}`, onCopyUsername, draggedEntry)
               }
@@ -627,6 +670,7 @@ export interface PasswordEntryCardProps {
   itemRef?: (node: HTMLDivElement | null) => void;
   noUsernameLabel: string;
   onCopyPassword: () => void;
+  onCopyTotp?: (code: string) => Promise<boolean>;
   onCopyUsername: () => void;
   onDragHandlePointerDown?: (event: ReactPointerEvent<HTMLButtonElement>) => void;
   onOpenDetails: () => void;
@@ -643,6 +687,7 @@ export function PasswordEntryCard({
   itemRef,
   noUsernameLabel,
   onCopyPassword,
+  onCopyTotp,
   onCopyUsername,
   onDragHandlePointerDown,
   onOpenDetails,
@@ -664,7 +709,11 @@ export function PasswordEntryCard({
         className="flex h-[72px] w-[72px] shrink-0 transition-colors hover:bg-white/[0.02]"
         aria-label={`${entry.service} details`}
       >
-        <ServiceLogoBadge service={entry.service} logoId={entry.logoId} />
+        <ServiceLogoBadge
+          service={entry.service}
+          logoId={entry.logoId}
+          customLogoDataUrl={entry.customLogoDataUrl}
+        />
       </button>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col justify-center overflow-hidden">
@@ -673,9 +722,12 @@ export function PasswordEntryCard({
             <button
               type="button"
               onClick={onOpenDetails}
-              className="block max-w-full truncate text-left text-[14px] font-medium leading-4 text-foreground transition-colors hover:text-primary"
+              className="flex max-w-full items-center gap-1.5 text-left text-[14px] font-medium leading-4 text-foreground transition-colors hover:text-primary"
             >
-              {entry.service}
+              <span className="truncate">{entry.service}</span>
+              {entry.favorite ? (
+                <Star className="h-3 w-3 shrink-0 fill-current text-primary" />
+              ) : null}
             </button>
 
             <button
@@ -708,7 +760,7 @@ export function PasswordEntryCard({
           </div>
 
           {folderName || reorderingEnabled ? (
-            <div className="flex h-8 w-[68px] shrink-0 items-center justify-end gap-1">
+            <div className="flex h-8 shrink-0 items-center justify-end gap-1">
               {folderName ? (
                 <span
                   className="flex h-8 w-8 items-center justify-center text-primary/85"
@@ -742,33 +794,38 @@ export function PasswordEntryCard({
           ) : null}
         </div>
 
-        <button
-          type="button"
-          onClick={onCopyPassword}
-          className={cn(
-            "mt-2 inline-flex max-w-full self-start items-center gap-1.5 text-left text-[12px] leading-4 transition-colors",
-            passwordCopied
-              ? "text-primary"
-              : "text-muted-foreground hover:text-foreground",
-          )}
-        >
-          {passwordCopied ? (
-            <Check className="h-3.5 w-3.5 shrink-0" />
-          ) : (
-            <KeyRound className="h-3.5 w-3.5 shrink-0" />
-          )}
-          <span className="code-text truncate text-[11px] tracking-[0.12em]">
-            {maskValue(entry.password)}
-          </span>
-          <span
+        <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={onCopyPassword}
             className={cn(
-              "h-1.5 w-1.5 shrink-0 rounded-full bg-primary transition-all duration-200",
+              "inline-flex max-w-full min-w-0 items-center gap-1.5 text-left text-[12px] leading-4 transition-colors",
               passwordCopied
-                ? "scale-100 opacity-100"
-                : "scale-50 opacity-0",
+                ? "text-primary"
+                : "text-muted-foreground hover:text-foreground",
             )}
-          />
-        </button>
+          >
+            {passwordCopied ? (
+              <Check className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <KeyRound className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="code-text truncate text-[11px] tracking-[0.12em]">
+              {maskValue(entry.password)}
+            </span>
+            <span
+              className={cn(
+                "h-1.5 w-1.5 shrink-0 rounded-full bg-primary transition-all duration-200",
+                passwordCopied
+                  ? "scale-100 opacity-100"
+                  : "scale-50 opacity-0",
+              )}
+            />
+          </button>
+          {entry.totpSecret ? (
+            <TotpCode secret={entry.totpSecret} onCopy={onCopyTotp} compact />
+          ) : null}
+        </div>
       </div>
     </div>
   );

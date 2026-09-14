@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { isDesktopRuntime, vaultApi } from "@/lib/desktop";
+import { isDesktopRuntime, sessionLockEvents, vaultApi } from "@/lib/desktop";
 import {
   AppStatus,
   EntryMutationInput,
@@ -62,6 +62,16 @@ export function useVaultController() {
     return () => {
       active = false;
     };
+  }, []);
+
+  useEffect(() => {
+    return sessionLockEvents.subscribe(() => {
+      setPayload(null);
+      setStatus((current) => ({
+        ...current,
+        isUnlocked: false,
+      }));
+    });
   }, []);
 
   async function runMutation<T>(
@@ -145,10 +155,18 @@ export function useVaultController() {
     return true;
   }
 
-  async function saveEntry(input: EntryMutationInput) {
+  async function saveEntry(
+    input: EntryMutationInput,
+    options?: { quiet?: boolean },
+  ) {
     const nextPayload = await runMutation(
       () => vaultApi.saveEntry(input),
-      input.id ? "notice.entryUpdated" : "notice.entryCreated",
+      options?.quiet
+        ? undefined
+        : input.id
+          ? "notice.entryUpdated"
+          : "notice.entryCreated",
+      !options?.quiet,
     );
 
     if (!nextPayload) {
@@ -162,7 +180,49 @@ export function useVaultController() {
   async function deleteEntry(id: string) {
     const nextPayload = await runMutation(
       () => vaultApi.deleteEntry(id),
-      "notice.entryDeleted",
+      "notice.entryTrashed",
+    );
+
+    if (!nextPayload) {
+      return false;
+    }
+
+    setPayload(nextPayload);
+    return true;
+  }
+
+  async function restoreEntry(id: string) {
+    const nextPayload = await runMutation(
+      () => vaultApi.restoreEntry(id),
+      "notice.entryRestored",
+    );
+
+    if (!nextPayload) {
+      return false;
+    }
+
+    setPayload(nextPayload);
+    return true;
+  }
+
+  async function purgeTrashEntry(id: string) {
+    const nextPayload = await runMutation(
+      () => vaultApi.purgeTrashEntry(id),
+      "notice.entryPurged",
+    );
+
+    if (!nextPayload) {
+      return false;
+    }
+
+    setPayload(nextPayload);
+    return true;
+  }
+
+  async function emptyTrash() {
+    const nextPayload = await runMutation(
+      () => vaultApi.emptyTrash(),
+      "notice.trashEmptied",
     );
 
     if (!nextPayload) {
@@ -312,6 +372,41 @@ export function useVaultController() {
     }
   }
 
+  async function importExternalEntries(masterPassword: string) {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    setNoticeValues(undefined);
+
+    try {
+      const result = await vaultApi.importExternalEntries(masterPassword);
+      if (result.error) {
+        const message = toErrorMessage(result.error);
+        setError(message);
+        return message;
+      }
+
+      if (!result.completed || !result.payload) {
+        return false;
+      }
+
+      setPayload(result.payload);
+      setNotice("notice.importExternalCompleted");
+      setNoticeValues({
+        added: result.summary?.added ?? 0,
+        skipped: result.summary?.skipped ?? 0,
+        foldersAdded: result.summary?.foldersAdded ?? 0,
+      });
+      return true;
+    } catch (caughtError) {
+      const message = toErrorMessage(caughtError);
+      setError(message);
+      return message;
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function updateSettings(settings: VaultSettings) {
     const nextPayload = await runMutation(
       () => vaultApi.updateSettings(settings),
@@ -371,9 +466,13 @@ export function useVaultController() {
     saveEntry,
     exportEntries,
     importEntries,
+    importExternalEntries,
     reorderEntries,
     reorderFolders,
     deleteEntry,
+    restoreEntry,
+    purgeTrashEntry,
+    emptyTrash,
     createFolder,
     updateFolder,
     deleteFolder,
