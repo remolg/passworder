@@ -290,7 +290,7 @@ pub static YAZILAR: &[(&str, &str, &str)] = &[
     ("settings.importExternal", "Import from another app", "Başka uygulamadan aktar"),
     ("settings.importExternalConfirm", "Choose File and Import", "Dosya seç ve aktar"),
     ("settings.importExternalDialogDescription", "Confirm your master password, then choose a CSV or unencrypted JSON export.", "Master password'ü doğrulayın, sonra CSV veya şifresiz JSON yedeği seçin."),
-    ("settings.importExternalDialogTitle", "Import Chrome, Bitwarden, or KeePass", "Chrome, Bitwarden veya KeePass aktar"),
+    ("settings.importExternalDialogTitle", "Import Chrome, Bitwarden, KeePass", "Chrome, Bitwarden, KeePass aktar"),
     ("settings.importExternalHint", "Import from Chrome, Bitwarden or KeePass (CSV or JSON).", "Chrome, Bitwarden ya da KeePass dosyasından kayıtları al (CSV ya da JSON)."),
     ("settings.importMasterPasswordLabel", "Current Master Password", "Mevcut Master Password"),
     ("settings.importMasterPasswordPlaceholder", "Confirm the current master password", "Mevcut master password'ü doğrulayın"),

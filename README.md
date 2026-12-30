@@ -6,9 +6,11 @@ Passworder, gizlilik ve yerel veri güvenliği odağında geliştirilmiş bir ma
 
 ## Kullanım
 
-0.3.0 ile uygulama baştan Rust ile yazıldı. Bu sürüm şimdilik yalnız Windows içindir ve GitHub Releases bölümünde ön sürüm (Pre-release) olarak durur. Electron ile yazılmış eski sürümler (0.1.9 ve öncesi) aynı bölümdedir.
+0.3.0 ile uygulama baştan Rust ile yazıldı. Bu sürüm yalnız Windows içindir ve GitHub Releases bölümünden indirilir. Electron ile yazılmış eski sürümler (0.1.9 ve öncesi) aynı bölümdedir.
 
-- `Passworder-Portable-0.3.0-win-x64.zip` arşivini çıkarın ve `Passworder.exe` dosyasını açın; kurulum gerekmez.
+- `Passworder-0.3.0-win-x64.exe` dosyasını indirip açın; kurulum gerekmez.
+- Dosya imzalı değildir. Windows "bilinmeyen yayımcı" uyarısı gösterirse **Ek bilgi** ve **Yine de çalıştır** seçilir.
+- 0.1.8 ve 0.1.9 kullananlar bu dosyayı elle indirir; eski sürümün güncelleme düğmesi 0.3.0'ı kurmaz.
 - Uygulama tamamen yerel çalışır; hesap oluşturmak gerekmez.
 - Eski sürümün kasası, ilk açılıştaki **Eski Passworder kasamı getir** düğmesiyle kopyalanır; eski kasa yerinde kalır.
 - "Not ve anahtar" kaydı bulunan bir kasa eski sürümde kaydedilirse bu kayıtların anahtarları silinir. Yeni kasayı eski sürümde açmayın.
