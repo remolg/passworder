@@ -1,18 +1,16 @@
 # Passworder
 
-Passworder, gizlilik ve yerel veri güvenliği odağında geliştirilmiş bir masaüstü şifre yöneticisidir. Uygulama internet bağlantısı, kullanıcı hesabı, bulut senkronizasyonu veya harici servis gerektirmeden çalışır. Kasa verileri yalnızca kullanıcının kendi cihazında, şifrelenmiş biçimde saklanır.
+Passworder, gizlilik ve yerel veri güvenliği odağında geliştirilmiş bir masaüstü şifre yöneticisidir. Uygulama kullanıcı hesabı, bulut senkronizasyonu veya harici servis gerektirmeden çalışır; internete yalnızca yeni sürüm olup olmadığını sormak için bağlanır. Kasa verileri yalnızca kullanıcının kendi cihazında, şifrelenmiş biçimde saklanır.
 
-![Passworder kasa ekranı](src/assets/readme/3.png)
+![Passworder kasa ekranı](varlik/readme/3.png)
 
 ## Kullanım
 
-Windows ve macOS kullanıcıları uygulamayı GitHub Releases bölümünden indirebilir.
+0.3.0 ile uygulama baştan Rust ile yazıldı. Bu sürüm şimdilik yalnız Windows içindir ve kaynaktan derlenir; Electron ile yazılmış eski sürümler (0.1.9 ve öncesi) GitHub Releases bölümündedir.
 
-- Windows kurulumlu sürüm için `Passworder-Setup` dosyasını çalıştırın.
-- Windows taşınabilir sürüm için `Passworder-Portable` arşivini çıkarın ve `Passworder.exe` dosyasını açın.
-- macOS için `Passworder-*-mac-arm64.dmg` (Apple Silicon) veya `Passworder-*-mac-x64.dmg` (Intel) dosyasını açın.
-- macOS Gatekeeper uyarısı çıkarsa uygulamaya sağ tıklayıp **Aç** deyin.
-- Uygulama tamamen yerel çalışır; hesap oluşturma veya internet bağlantısı gerekmez.
+- Uygulama tamamen yerel çalışır; hesap oluşturmak gerekmez.
+- Eski sürümün kasası, ilk açılıştaki **Eski Passworder kasamı getir** düğmesiyle kopyalanır; eski kasa yerinde kalır.
+- "Not ve anahtar" kaydı bulunan bir kasa eski sürümde kaydedilirse bu kayıtların anahtarları silinir. Yeni kasayı eski sürümde açmayın.
 - Ana şifre unutulursa kasa içeriği geri alınamaz. Bu bilgi güvenlik nedeniyle hiçbir yerde saklanmaz.
 
 ## Özellikler
@@ -22,62 +20,55 @@ Windows ve macOS kullanıcıları uygulamayı GitHub Releases bölümünden indi
 - Kasa verileri cihazda şifrelenmiş JSON dosyası olarak tutulur.
 - Anahtar türetme işlemi `scrypt` ile yapılır.
 - Kasa içeriği `AES-256-GCM` ile korunur.
+- Yanlış ana şifre denemelerinde bekleme süresi artar.
 - Sunucu, telemetri, bulut yedekleme veya uzaktan erişim mekanizması bulunmaz.
 
 ### Kayıt Yönetimi
 
 - Servis adı, kullanıcı adı, şifre, URL, not ve etiket alanlarıyla kayıt oluşturma.
-- Klasörler ile kayıtları gruplama.
+- Şifre istemeyen "Not ve anahtar" kaydı: uzun notlar ve API anahtarları için.
+- Klasörler ile kayıtları gruplama, favorileri üstte tutma.
 - Kayıt ve klasör sıralamasını sürükle-bırak yöntemiyle düzenleme.
 - Servis ve klasör logoları için yerleşik logo seçici.
 - Hızlı arama ve etiket filtreleme.
+- 30 gün saklayan çöp kutusu ve şifre geçmişi.
+- Küçük pencere ya da büyütülebilen masaüstü modu.
 
 ### Güvenlik Araçları
 
 - Ayarlanabilir uzunluk ve karakter seçenekleriyle şifre üretici.
-- Belirlenen süre sonunda otomatik kasa kilitleme.
+- İki adımlı doğrulama (TOTP) kodları; anahtar QR kodundan okunabilir.
+- Zayıf ve tekrar eden şifreleri gösteren şifre sağlığı ekranı.
+- Genel kısayollarla kopyalama ve otomatik yazma.
+- Belirlenen süre sonunda, bilgisayar kilitlenince ve uykuya geçince otomatik kasa kilitleme.
 - Kopyalanan kullanıcı adı veya şifreyi belirli süre sonra panodan temizleme.
-- Verileri dışa aktarma ve daha sonra içe aktarma desteği.
+- Şifreli dışa ve içe aktarma; Chrome, Bitwarden ve KeePass dosyalarından aktarma.
 
-![Passworder detay ekranı](src/assets/readme/1.png)
+![Passworder detay ekranı](varlik/readme/1.png)
 
 ## Teknik Yapı
 
 | Alan | Kullanılan Teknoloji |
 | :--- | :--- |
-| Masaüstü | Electron |
-| Arayüz | React, TypeScript |
-| Stil | Tailwind CSS |
-| Kripto | Node.js Crypto |
-| Paketleme | electron-builder |
+| Dil | Rust |
+| Arayüz | egui / eframe |
+| Kripto | RustCrypto (`aes-gcm`, `scrypt`) |
+| Windows işleri | windows-sys |
 | Depolama | Yerel şifrelenmiş JSON kasa |
 
 ## Geliştirme
 
-Projeyi yerel geliştirme ortamında çalıştırmak için:
+Windows'ta [rustup](https://rustup.rs) ile Rust, `winget install MartinStorsjo.LLVM-MinGW.UCRT` ile derleyici araçları ve Git Bash gerekir. `yap.sh` araçların yolunu bulup `cargo` komutunu çalıştırır.
 
 ```bash
-npm install
-npm run dev
+sh yap.sh run
+sh yap.sh test
+sh yap.sh build --release
 ```
 
-Üretim derlemesi almak için:
+Üretim derlemesi `target/release/passworder.exe` dosyasına yazılır. Denemelerde `PASSWORDER_VERI` ortam değişkeniyle ayrı bir veri klasörü verilebilir; gerçek kasaya dokunulmaz.
 
-```bash
-npm run build
-```
-
-Windows paketi oluşturmak için:
-
-```bash
-npm run package:win
-```
-
-macOS paketi oluşturmak için (Mac bilgisayarda):
-
-```bash
-npm run package:mac
-```
+Electron sürümünün kaynağı git geçmişinde durur.
 
 ## Güvenlik Notları
 
@@ -86,7 +77,7 @@ npm run package:mac
 - Bulut senkronizasyonu kullanılacaksa şifrelenmiş kasa dosyasının hangi ortamda tutulacağı kullanıcı tarafından dikkatle seçilmelidir.
 - Güncellemeler yayınlanabilir; en güncel kurulum dosyaları için GitHub Releases bölümü takip edilmelidir.
 
-![Passworder ek ekran](src/assets/readme/2.png)
+![Passworder ek ekran](varlik/readme/2.png)
 
 ## İletişim
 

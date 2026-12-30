@@ -1,0 +1,25 @@
+{
+  "type": "passworder.entries.export",
+  "version": 2,
+  "app": "Passworder",
+  "exportedAt": "2026-12-29T20:09:12.892Z",
+  "kdf": {
+    "algorithm": "scrypt",
+    "cost": 32768,
+    "blockSize": 8,
+    "parallelization": 1,
+    "keyLength": 32,
+    "saltB64": "KUzB/hrYxEiT5tcXWhZB7VWMH1dTdHd4hGF2dJBcvKU="
+  },
+  "cipher": "aes-256-gcm",
+  "verification": {
+    "nonceB64": "G4r8SXLzJBvX0PJY",
+    "ciphertextB64": "nJcS8aEJbQC5EoEV7Vs0wKF+jhJGgyjiz23V8M0v",
+    "authTagB64": "3/qLMeaLwb8KO+XQBEZvRQ=="
+  },
+  "payload": {
+    "nonceB64": "4UEIY8DI0in7Q8gw",
+    "ciphertextB64": "Gggbpxdx4ohxlyyLn9+0tkLh6bdQzkKTicID5PE3dVqMdeFyRLdQaHnRc54Ew/MRO9x242HvMP0QvpthXxBQoDGhh6bgOEfKjzjwSkznKVXrlZQpfPkIknkEQIFL4XpwlZiDQ9IUWzYqWb7p1rdJybL8A3Csxe0csXn6UXubY7HH08dMKzRhAlvkVybtQ3YsljiKNiSnLx3wKLQoOuSuQNSdxYOhHU9S7mwO+c8G6fbOpuUQXBazDnTJFqrncPPNBPeP2k8KYx3RrOsIIYqRkLUxz9+90YLCMTsvx01iGbspOn4waZxGdAEzp4I+jV8metEyrmaURFkzD0NbJSD84tEvxDZYFq+2YCAcIXfvdbVl2nCdzGvRjhgft0RR3H53Cx+FvuCijWhdCy2o4mzTPkskQQ6Il3GlFbqu/0mAhzuksx/eA5jiEBPC3yEPM7EKayOPolFGA9pkx40cfwm+qME9jpHXR4KJ8nIzNHtBJkOj8/yzFBQhPR8iJ65fd5Qrkhd3IbLVuuJzoknfWkTLxhnDoEVdKq0l5V1fCAQ6lLnsJdvC4C3zTJBdAtHm0JFUa3V6O8DjQzXFtCtbUTeLZarWbNdXU5Ll9lii0jkU1o/ZZtXF0MU+LTsMN80osu9H8OHgBj1jSUJG0+mAtQoHAdDvcN5GYj3FBK3/QlnrTSLonq+56RfJAPZ8lQipQVNCcGBP+2GL5EA2Ul+riwNyE3ERZZcG+lusWsdPMSGx8MrqrWJ+NX+/NyKgJhk/MWixhzA4Nze9HKx6CIVoMOWSsH3rqYesaUU1oSvXJljBmus7Y2fZoTSeeTWMHBe8WCtrqElDdAXZpsktvUwHDCm2rZYTe7bIBZPkpZRj2quEjhxAl6hz8E0inK2NfhyZY8MnbbTN2lBdaa0R22l72BqFj9YseehPIttXcLIJ8LPa1GiMdskD7qLyA04u4YZCIibpzIy4ESYZRifQWb/+mlM7XGr14PJbBgjK7K39WtBFX7+ulrD+OPhKrhCIO2m54dRG/lajs6RL78DbzVU6pdav+Rmmtjqw0bLVO9y9Hga0FgJbBkrM4y7j+tXtY4Ok0mVG+vszG1utFDDuxnBNePj3PwSLesomXprLfpQVFNicln2EhWWJ0kh4M1YhDQmmIcs2ln7sOqK5AOwSqizPBVkBTS9mc8Isg9QfsEV+6u1uSgY5OYCY99lCDxI7QNYw1xeKhsYozRLNs5u0YgS9qOXjQtp6bGXpjzAY2VZK+8iDuD1UahpJRPueNOluMZzIRR9OFBeWjJ3lnN8Dl5oOltGu5kfXIbwNiU5rjNcZctIIaUDwP1uKoaB1Hl3f8yl4IFNC7C3s/GbwjfPSbylVLEp2pSV06jD0pPKv/G5kbMyxk57ICpk1KjX0bVbjCJF1hDBbB17gBrFN4NctpOZQ/FTZan2tA636IOzgWDvhsc/yspNfUUGGG7SCSE9xAJgHBsA9Lzz1XncDtS7x4cegdDppuy9Ijdqx5nEhBzg4K+T6R6T/CPX3t6GdEg+WraHh7eBsCXiiQJOOYhSNbqXMvXFYp8q7KaXuwHvPAdWK4+OYfvVKZbs+",
+    "authTagB64": "QP5O2Sprp4hWXf2fkPn3sQ=="
+  }
+}

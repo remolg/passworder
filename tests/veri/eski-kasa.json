@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "kdf": {
+    "algorithm": "scrypt",
+    "cost": 32768,
+    "blockSize": 8,
+    "parallelization": 1,
+    "keyLength": 32,
+    "saltB64": "TYSZWooabGxsXxlwLQ4cQvcoIqFQ9080T4JnPKzV0Z4="
+  },
+  "cipher": "aes-256-gcm",
+  "verification": {
+    "nonceB64": "fbaiBtTc2P96Xzfn",
+    "ciphertextB64": "u3W9Y7Hjh95Qch0zs2d9VxyKkhVA6JI1zP3DWdyA",
+    "authTagB64": "lcqZSGkAkkUSE+9aBZxP/Q=="
+  },
+  "vault": {
+    "nonceB64": "H7yl0ljACP4raj2Q",
+    "ciphertextB64": "h4sBgJHO499r1PRnpQOAziAZlJTlMkpuaNVStrSQ0NBSmuCXZL18CcqIIzllqLPbRfEzhtw1AMFL/zrol5DodinMt8ocGhKEt0YJn7PdIkNcG2rkuHQHRmMj31h5VWXU+LsuvmeHgZT2DQqWHbo6OT9cK1tPjNhQNZUexon13/N2EPE2jKTQHmEasod94FVZqHKd2s9390dQ43KIiSDD/AsN5lNo3NWTpedjlAs1De5uVJQ8RwD7twvtx2m8jf6fevxp6rHP9idAUWljMTaMwzk7LC6uKQ/woUQ+tVmk2F/nwMg4ch6wdIWFjRgj60GvkXkqBePRIoY30D6Ndh3h+4LRzJbwHBNCauzOY4C0IBVcMlsrmKvk7DZu3xou5Uodm8JfDcwTmnAMXNvi2XFBICSdaBmzuCd/Sq77SBJmaaXqV4mweBeMaeSjO/mmsmzP5Kim0qokX5fitwhGr+LMY0bxHZv6+qUqt9O44szJo9RqpsteTm0OFTvcPv1iXOMfXhPnyWw74GszFhHRijbSOSea87iBoGNcddNaEybg5eDJ8ILuma55Dq78O/qvauFRACu4GyDSrt0GOacJOYkohODBdz1l3mgCGKK6wKyFIOhlWFTFj6fN8Qg5LyCIf5I9XuL3W+wgjWH3mTziHBeWfwTL1WBKeZ87kH314AmkRfpLBhF5NmtU/JNRG8cmZWJyj6IGWh75FJv6FuH7wvKfxTHN9Lua9I12aP1wAdE05N8QSKNcRy3JpxTo2p1TIqXKVetDYJe1u83ACX4pD/ZfDSpcAptDoe8bcKUgtoyi7Qfb2q8ofZgbkIsQBHfNa7M7DwuhBRLTY3qVJfm9ER+Eno0jeojU0pZVA0/XnnUUgcqooRNq+m241HURe/tTx9rFJXgm1cmP8Z52/PAH2BWmIW2j8IlRCHO52vGbp5zauZUCBMrM66Yd+uXaC2hk03Uh2pzwptxPQuKLiKtna3e12oYlCZrb+ZNrrUMoDND1CmM7HxOZcZKWt5bGNrKbTc3Es71sPt+zyEKkXV7ECFcG3Ro204b1eqIKqt3bgH6ANVzbpN3QOC7DyIj8lgZThLxNU14oFct3O0VuDQBqqQ2AI8J5nFRqjYr6YSEGr2ITOOPcnLdE7RVQDJflD5VCZwC1IHuS8Q8BTOdf6BtlWSm+gsn/AJPGDSbG5l/RE52g8oHcNw+XcHuBGgekMFx5RgnM7e7G3DKpQRolVEUn2n/RWt6nbaIV7O/ek1ZBAFx80rxZZYG/gyOsp9AowJ3vkBEXWEEGU1O+9OD+EqBLUELJIzSmAmZX53x/dC6vkoutD0eUTohfjkk05Q6Gtv9EtfiFqMTWDhIju747IleF5urDgYoOVyzmS7d2A2aB7bCucoTnPQKqH8qoX+Cla75/asFnQn9TtlxMXxpmol++9mfZERyzA8+3SwOczuCIn8YfFi5ZRdsS48wdQ6+4G598grAEeoMxAVaNKRHKCfBIHIY7wa3pQuLpwVnMK8iuRDzwdQUc5UNyBQP2UCgEFYV5WxGgE9tlrifM6FT29vq+LfcIDpS0TA9fYqXovKV2bWu+aEPvxQttiiA1O2c3REo93E9HnYTOCbKtM8X79bS9QzTfGPirMwNcUBp14ptWBi1owphSBeC+2oU40LZv1pqSgI4njecGGF3PMy5mNxVdcK43pm6oUhAKw7jq6L6bIvUegId7dyhomSXOaZOgwAJJibSkTJbTH5mOEImUVfotnd0KcK4pZbigZNyTcV+Lqdas8yQoZSeYhAehMHv1x9Kp1CZ1VfojIv5T/9EmcxINf3np5FWJac37SfNwWCRO6BE2OM8RNQyT3M8S8icsKMIFI1V+hjlLJDaGK7x4lTfsgRUBRU/8",
+    "authTagB64": "WoMW/RTjfVDlMFpIqzGjoA=="
+  },
+  "updatedAt": "2026-12-29T20:09:12.760Z"
+}

@@ -1,0 +1,41 @@
+[package]
+name = "passworder"
+version = "0.3.0"
+edition = "2024"
+description = "Yerel şifre yöneticisi"
+
+[dependencies]
+aes-gcm = "0.11.1"
+base64 = "0.23.1"
+chrono = "0.4.46"
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
+getrandom = "0.4.4"
+hmac = "0.13.0"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
+raw-window-handle = "0.6.2"
+rqrr = "0.11.0"
+scrypt = "0.12.0"
+serde_json = "1.0.157"
+sha1 = "0.11.0"
+subtle = "2.6.1"
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Networking_WinHttp", "Win32_Security",
+    "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Power", "Win32_System_Registry",
+    "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_Controls", "Win32_UI_Controls_Dialogs", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+zeroize = "1.9.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+panic = "abort"
+strip = true
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[dev-dependencies]
+qrcode = { version = "0.14", default-features = false }
