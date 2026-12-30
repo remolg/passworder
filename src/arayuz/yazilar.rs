@@ -226,6 +226,8 @@ pub static YAZILAR: &[(&str, &str, &str)] = &[
     ("passwords.favorite", "Favorite", "Favori"),
     ("passwords.filterByFolder", "Filter by folder", "Klasöre göre filtrele"),
     ("passwords.filterByTag", "Filter by tag", "Etikete göre filtrele"),
+    ("passwords.filterNotes", "Notes", "Notlar"),
+    ("passwords.filterPasswords", "Passwords", "Şifreler"),
     ("passwords.folderNoneFilter", "No folder", "Klasörsüz"),
     ("passwords.hidePassword", "Hide password", "Şifreyi gizle"),
     ("passwords.keyCount", "{count} keys", "{count} anahtar"),

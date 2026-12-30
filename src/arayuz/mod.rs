@@ -86,6 +86,8 @@ pub struct Uygulama {
     arama_odak: bool,
     etiket: Option<String>,
     etiket_acik: bool,
+    /// Kayıt türü süzgeci: yalnız notlar ya da yalnız şifreler.
+    yalniz_not: Option<bool>,
     suruk: Option<liste::Suruk>,
     kopya: Option<(String, Instant)>,
     klasor: Option<String>,
@@ -157,6 +159,7 @@ impl Uygulama {
             arama_odak: false,
             etiket: None,
             etiket_acik: false,
+            yalniz_not: None,
             suruk: None,
             kopya: None,
             klasor: None,
@@ -219,6 +222,7 @@ impl Uygulama {
         self.arama.zeroize();
         self.etiket = None;
         self.etiket_acik = false;
+        self.yalniz_not = None;
         self.suruk = None;
         self.kopya = None;
         self.klasor = None;

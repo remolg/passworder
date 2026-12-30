@@ -6,8 +6,9 @@ Passworder, gizlilik ve yerel veri güvenliği odağında geliştirilmiş bir ma
 
 ## Kullanım
 
-0.3.0 ile uygulama baştan Rust ile yazıldı. Bu sürüm şimdilik yalnız Windows içindir ve kaynaktan derlenir; Electron ile yazılmış eski sürümler (0.1.9 ve öncesi) GitHub Releases bölümündedir.
+0.3.0 ile uygulama baştan Rust ile yazıldı. Bu sürüm şimdilik yalnız Windows içindir ve GitHub Releases bölümünde ön sürüm (Pre-release) olarak durur. Electron ile yazılmış eski sürümler (0.1.9 ve öncesi) aynı bölümdedir.
 
+- `Passworder-Portable-0.3.0-win-x64.zip` arşivini çıkarın ve `Passworder.exe` dosyasını açın; kurulum gerekmez.
 - Uygulama tamamen yerel çalışır; hesap oluşturmak gerekmez.
 - Eski sürümün kasası, ilk açılıştaki **Eski Passworder kasamı getir** düğmesiyle kopyalanır; eski kasa yerinde kalır.
 - "Not ve anahtar" kaydı bulunan bir kasa eski sürümde kaydedilirse bu kayıtların anahtarları silinir. Yeni kasayı eski sürümde açmayın.
@@ -30,7 +31,7 @@ Passworder, gizlilik ve yerel veri güvenliği odağında geliştirilmiş bir ma
 - Klasörler ile kayıtları gruplama, favorileri üstte tutma.
 - Kayıt ve klasör sıralamasını sürükle-bırak yöntemiyle düzenleme.
 - Servis ve klasör logoları için yerleşik logo seçici.
-- Hızlı arama ve etiket filtreleme.
+- Hızlı arama, etiket filtreleme ve yalnız şifreleri ya da yalnız notları gösterme.
 - 30 gün saklayan çöp kutusu ve şifre geçmişi.
 - Küçük pencere ya da büyütülebilen masaüstü modu.
 

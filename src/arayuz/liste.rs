@@ -86,9 +86,12 @@ pub fn gizli_ad(s: &str) -> String {
 }
 
 /// Süzgece uyan kayıtlar; yıldızlılar önce.
-pub fn suz(v: &Veri, arama: &str, etiket: Option<&str>) -> Vec<usize> {
+pub fn suz(v: &Veri, arama: &str, etiket: Option<&str>, yalniz_not: Option<bool>) -> Vec<usize> {
     let (a, etiket) = (aranan_hal(arama), etiket.map(aranan_hal));
     let uyar = |k: &Kayit| {
+        if yalniz_not.is_some_and(|n| n != k.notlu) {
+            return false;
+        }
         if etiket.as_ref().is_some_and(|e| !k.etiketler.iter().any(|x| aranan_hal(x) == *e)) {
             return false;
         }
@@ -266,7 +269,7 @@ pub fn kaydir<R>(ui: &mut Ui, r: Rect, id: impl std::hash::Hash + std::fmt::Debu
 impl Uygulama {
     pub(super) fn kasa_listesi(&mut self, ui: &mut Ui, r: Rect) {
         let mut e: Option<Eylem> = None;
-        let Self { kasa, arama: aranan, etiket, etiket_acik, suruk, form, kopya, arama_odak, tercih, .. } = self;
+        let Self { kasa, arama: aranan, etiket, etiket_acik, yalniz_not, suruk, form, kopya, arama_odak, tercih, .. } = self;
         let Some(v) = kasa.veri() else { return };
         let mut etiketler: Vec<&str> = v.kayitlar.iter().flat_map(|k| &k.etiketler).map(String::as_str).collect();
         // "İş" ile "iş" aynı etikettir; ilk yazılışı görünür
@@ -278,20 +281,51 @@ impl Uygulama {
         }
         let p = ui.painter().clone();
         let (sol, sag, mut y) = (r.left() + 21.0, r.right() - 21.0, r.top() + 32.0);
-        baslik_yaz(&p, sol, y, m("nav.passwords"), 14.0);
+        let baslik_en = baslik_yaz(&p, sol, y, m("nav.passwords"), 14.0);
         let w = dugme_eni(&p, simge::ARTI, m("passwords.new"));
         let d = Rect::from_min_size(pos2(sag - w, y - 16.0), vec2(w, 32.0));
         if dugme(ui, d, "yeni", simge::ARTI, m("passwords.new"), Tur::Ana) {
             e = Some(Eylem::Git(Hedef::Yeni(None)));
         }
+        let mut bas = d.left() - 8.0;
         if !etiketler.is_empty() {
             let w = dugme_eni(&p, simge::OK_ASAGI, m("passwords.tags"));
-            let d = Rect::from_min_size(pos2(d.left() - 8.0 - w, y - 16.0), vec2(w, 32.0));
+            let d = Rect::from_min_size(pos2(bas - w, y - 16.0), vec2(w, 32.0));
             let ok = if *etiket_acik { simge::OK_YUKARI } else { simge::OK_ASAGI };
             if dugme(ui, d, "etiketler", ok, m("passwords.tags"), if etiket.is_some() { Tur::Secili } else { Tur::Duz }) {
                 *etiket_acik = !*etiket_acik;
             }
+            bas = d.left() - 8.0;
         }
+        // Tür seçici: seçili olana yeniden basınca hepsi görünür; yer darsa yalnız simgeler kalır
+        let turler = [(simge::ANAHTAR, "passwords.filterPasswords"), (simge::NOT, "passwords.filterNotes")];
+        let enler = turler.map(|(_, ad)| en(&p, m(ad), f(12.0, K::Orta)) + 42.0);
+        let yazili = bas - enler[0] - enler[1] > sol + baslik_en + 16.0;
+        let enler = if yazili { enler } else { [34.0; 2] };
+        let tk = Rect::from_min_max(pos2(bas - enler[0] - enler[1], y - 16.0), pos2(bas, y + 16.0));
+        kutu(&p, tk, 10.0, beyaz(0.03), beyaz(0.08));
+        for (i, (ikon, ad)) in turler.into_iter().enumerate() {
+            let q = Rect::from_min_size(pos2(tk.left() + if i == 0 { 0.0 } else { enler[0] }, tk.top()), vec2(enler[i], 32.0)).shrink(3.0);
+            let c = tus(ui, q, ("tur-suz", i));
+            let bu = *yalniz_not == Some(i == 1);
+            if bu {
+                p.rect_filled(q, 7.0, say(MOR, 0.22));
+            }
+            let renk = if bu { INK } else { SOLUK.lerp_to_gamma(INK, uzeri(ui, &c)) };
+            let x = if yazili { q.left() + 15.0 } else { q.center().x };
+            simge(&p, ikon, pos2(x, y), 14.0, 2.0, if bu { MOR2 } else { renk });
+            if yazili {
+                yaz_sol(&p, x + 13.0, y, m(ad), f(12.0, K::Orta), renk);
+            }
+            if c.clicked() {
+                *yalniz_not = (!bu).then_some(i == 1);
+            }
+            c.widget_info(|| WidgetInfo::selected(Role::Button, true, bu, m(ad)));
+            if !yazili {
+                c.on_hover_text(m(ad));
+            }
+        }
+        let suzgec = !aranan.trim().is_empty() || etiket.is_some() || yalniz_not.is_some();
         y += 28.0;
         if *etiket_acik && !etiketler.is_empty() {
             // Çiplerin yeri önce hesaplanır, kart arkalarına çizilir; çok etiket kartın içinde kayar
@@ -307,20 +341,20 @@ impl Uygulama {
                 q.x += w + 8.0;
             }
             let boy = q.y + 25.0;
-            let ust = y + if aranan.trim().is_empty() && etiket.is_none() { 40.0 } else { 41.5 };
+            let ust = y + if suzgec { 41.5 } else { 40.0 };
             let alan = Rect::from_min_max(pos2(sol + 13.0, ust), pos2(sag - 13.0, ust + boy.min(120.0)));
             let k = Rect::from_min_max(pos2(sol, y), pos2(sag, alan.bottom() + 13.0));
             kutu(&p, k, 14.0, beyaz(0.02), beyaz(0.06));
             let orta = (y + 13.0 + ust - 12.0) / 2.0;
             aralikli(&p, pos2(sol + 13.0, orta - 1.0), Align2::LEFT_CENTER, &buyuk(m("passwords.filterByTag")), f(10.0, K::Normal), SOLUK, 1.6);
-            if !aranan.trim().is_empty() || etiket.is_some() {
+            if suzgec {
                 let g = kesik(&p, m("passwords.clearFilters"), f(11.0, K::Orta), MOR, 140.0);
                 let q = Rect::from_min_size(pos2(sag - 13.0 - g.size().x, orta - g.size().y / 2.0), g.size());
                 let c = tus(ui, q, "suzgec-temizle");
                 p.galley(q.min, g, say(MOR, ara(1.0, 0.85, uzeri(ui, &c))));
                 if c.clicked() {
                     aranan.clear();
-                    *etiket = None;
+                    (*etiket, *yalniz_not) = (None, None);
                 }
             }
             kaydir(ui, alan, "etiketler", |ui| {
@@ -347,8 +381,8 @@ impl Uygulama {
         y += 52.0;
         yatay(&p, Rangef::new(sol, sag), y + 0.5);
         let alan = Rect::from_min_max(pos2(r.left(), y + 1.0), r.max);
-        let gorunen = suz(v, aranan, etiket.as_deref());
-        let suzgec = !aranan.trim().is_empty() || etiket.is_some();
+        let gorunen = suz(v, aranan, etiket.as_deref(), *yalniz_not);
+        let suzgec = !aranan.trim().is_empty() || etiket.is_some() || yalniz_not.is_some();
         if gorunen.is_empty() {
             let (b, a, d) = if suzgec {
                 ("passwords.noResultsTitle", "passwords.noResultsDescription", ("", m("passwords.clearFilters")))
@@ -358,7 +392,7 @@ impl Uygulama {
             if bos(ui, alan.with_max_y(alan.bottom() - 20.0), if suzgec { simge::ARA } else { simge::KALKAN }, m(b), m(a), Some(d)) {
                 if suzgec {
                     aranan.clear();
-                    *etiket = None;
+                    (*etiket, *yalniz_not) = (None, None);
                 } else {
                     e = Some(Eylem::Git(Hedef::Yeni(None)));
                 }
@@ -424,11 +458,15 @@ fn arama_ve_etiket() {
     let mut v = Veri::bos(true);
     v.kayitlar = vec![k("Gmail", "ali", "İş"), k("Örnek", "veli", "iş"), k("Banka", "ali", "Çarşı")];
     v.kayitlar[2].yildiz = true;
-    assert_eq!(suz(&v, "", None), [2, 0, 1]);
-    assert_eq!(suz(&v, " GMAİL ali ", None), [0]);
-    assert_eq!(suz(&v, "İŞ", None), [0, 1]);
-    assert_eq!(suz(&v, "", Some("iş")), [0, 1]);
-    assert!(suz(&v, "yok", None).is_empty());
+    assert_eq!(suz(&v, "", None, None), [2, 0, 1]);
+    assert_eq!(suz(&v, " GMAİL ali ", None, None), [0]);
+    assert_eq!(suz(&v, "İŞ", None, None), [0, 1]);
+    assert_eq!(suz(&v, "", Some("iş"), None), [0, 1]);
+    assert!(suz(&v, "yok", None, None).is_empty());
+    v.kayitlar[1].notlu = true;
+    assert_eq!(suz(&v, "", None, Some(true)), [1]);
+    assert_eq!(suz(&v, "", None, Some(false)), [2, 0]);
+    assert_eq!(suz(&v, "", Some("iş"), Some(false)), [0]);
     let mut e = vec!["zil", "şal", "İz", "çay", "ırk", "sen", "cam", "hız"];
     e.sort_by_cached_key(|x| sira_hali(x));
     assert_eq!(e, ["cam", "çay", "hız", "ırk", "İz", "sen", "şal", "zil"]);
